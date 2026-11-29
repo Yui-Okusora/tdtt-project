@@ -80,6 +80,26 @@ function uploadTile(kind, label, hint, img) {
   </section>`;
 }
 
+function renderAiValidationError() {
+  const err = state.aiValidationError;
+  if (!err) return "";
+  const v = err.validation || {};
+  const issues = [];
+  if (v.bg_valid?.choice === "no" || (typeof v.bg_usability?.score === "number" && v.bg_usability.score < 1.0)) {
+    issues.push("Ảnh background chưa đạt chuẩn không gian/ánh sáng để ghép chủ thể (hãy chọn ảnh nền rõ, có khoảng trống đứng hoặc ngồi).");
+  }
+  if (v.subj_valid?.choice === "no" || (typeof v.subject_usability?.score === "number" && v.subject_usability.score < 1.0)) {
+    issues.push("Ảnh chủ thể/nhóm chưa rõ mặt hoặc trang phục (hãy chọn ảnh chụp rõ người, ít bị che khuất).");
+  }
+  if (!issues.length) {
+    issues.push(err.message || "Ảnh đầu vào chưa đạt bộ lọc chất lượng System-1 AI. Hãy thay ảnh rõ nét hơn.");
+  }
+  return `<div class="px-ai-validation-alert" role="alert">
+    <strong>${iconMarkup("camera-off")} Kiểm tra chất lượng AI (System-1) chưa đạt</strong>
+    <ul>${issues.map((item) => `<li>${safe(item)}</li>`).join("")}</ul>
+  </div>`;
+}
+
 function uploadStep() {
   const ready = inputsReady();
   const bgResult = evaluateDemoPhoto(
@@ -119,8 +139,9 @@ function uploadStep() {
       <div class="px-upload-grid">${uploadTile("background", "Ảnh background", "Ảnh phông nền, không có người", state.backgroundPhoto)}
         ${uploadTile("group", "Ảnh của nhóm", `Ảnh toàn thân đủ ${state.people} người`, state.groupPhoto)}</div>
       <div class="px-demo-summary ${ready ? "is-valid" : ""}" role="status" aria-live="polite">${iconMarkup(ready ? "checkbox" : "sparkles")}<span>${safe(message)}</span></div>
+      ${renderAiValidationError()}
       <div class="px-upload-note"><span>${state.inputDemoScenario === "technical" ? "Chế độ thường: JPG/PNG/WebP/AVIF, tối đa 10 MB, cạnh ngắn tối thiểu 480px. Nội dung ảnh chưa được AI xác thực." : ""}</span></div>
-      <div class="px-stage-footer">${TextButton({ label: "Quay lại", action: "wizard-back" })}${PrimaryButton({ label: "Gợi ý tư thế", action: "request-suggestions", icon: "sparkles", disabled: !ready })}</div>
+      <div class="px-stage-footer">${TextButton({ label: "Quay lại", action: "wizard-back" })}${PrimaryButton({ label: state.analyzing ? "AI đang phân tích…" : "Gợi ý tư thế", action: "request-suggestions", icon: "sparkles", disabled: !ready || state.analyzing })}</div>
     `,
   });
 }

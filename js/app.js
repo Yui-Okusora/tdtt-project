@@ -1,7 +1,6 @@
 /**
  * PoseXimi PWA application entry point.
- * Sections: Login | Navigation | Upload | AI Preview | Camera | Albums | Events.
- * No hard-coded authentication or AI image editing: both need backend APIs.
+ * Sections: Login | Navigation | Upload | AI Pipeline (Stage 1-3) | Camera | Albums | Events.
  */
 import {
   state,
@@ -42,7 +41,11 @@ import {
   attachInputCamera,
   captureInput,
 } from "./services/camera.js";
-import { loadRecommendations, previewPose } from "./services/ai.js";
+import {
+  fetchPoseCandidates,
+  previewPose,
+  evaluateCaptureSimilarity,
+} from "./services/ai.js";
 import {
   loginAccount,
   registerAccount,
@@ -53,7 +56,10 @@ import {
   forgotPassword,
   resetPassword,
 } from "./services/auth.js";
-import { retakeCoaching } from "./services/pose-feedback.js";
+import {
+  retakeCoaching,
+  buildSimilarityCoaching,
+} from "./services/pose-feedback.js";
 import {
   normalizePhotoTitle,
   validatePhotoTitle,
@@ -132,7 +138,7 @@ function updateCarouselIndicators(index) {
     );
   const page = main.querySelector("#posePageNumber");
   if (page)
-    page.textContent = `Trang ${Math.floor(active / per) + 1} / ${Math.ceil(cards.length / per)}`;
+    page.textContent = `Trang ${Math.floor(active / per) + 1} / ${Math.max(1, Math.ceil(cards.length / per))}`;
   const prev = main.querySelector('[data-action="carousel-prev"]'),
     next = main.querySelector('[data-action="carousel-next"]');
   if (prev) prev.disabled = active === 0;
@@ -197,6 +203,9 @@ function navigate(page) {
   state.page = page;
   render();
   if (page === "library") refreshLibrary();
+  if (page === "result" && !state.similarityResult && !state.similarityLoading) {
+    runCaptureSimilarity();
+  }
   window.scrollTo({ top: 0, behavior: "instant" });
 }
 
@@ -263,11 +272,9 @@ function showAuthView(view) {
   authFeedback("#signupFeedback", "");
   (view === "signup" ? $("#signupUsername") : $("#email")).focus();
 }
-// Sign up rules are handled by a separate module; validation only on blur/submit.
 const signupValidator = createSignupValidation();
 function enterStudio(user) {
   state.user = user;
-  // Guest mode uses a display-only browser session. Real auth relies on HttpOnly server cookie.
   if (user.guest)
     sessionStorage.setItem("poseximi-v31-guest", JSON.stringify(user));
   else sessionStorage.removeItem("poseximi-v31-guest");
@@ -294,12 +301,7 @@ async function logout() {
   state.backgroundPhoto = null;
   state.groupPhoto = null;
   state.inputFileValidated = { background: false, group: false };
-  state.poseId = null;
-  state.photoTitle = "";
-  state.suggestions = [];
-  state.recommendationsReady = false;
-  state.retakeNotes = [];
-  state.retakeTitle = "";
+  resetRecommendations();
   state.albums = [];
   state.wizardStep = 1;
   state.inputDemoScenario = UPLOAD_DEMO_SCENARIO;
@@ -313,7 +315,6 @@ async function submitLogin(event) {
   event.preventDefault();
   const username = $("#email").value.trim(),
     password = $("#password").value;
-  // Login page has no password complexity checks: account & password are validated by backend.
   if (!username || !password) {
     authFeedback("#loginFeedback", "Hãy nhập tên đăng nhập và mật khẩu.");
     return;
@@ -363,15 +364,21 @@ async function submitSignup(event) {
     button.textContent = "Tạo tài khoản ↗";
   }
 }
-/** Home: on changes to person count/style, invalidate previous results.
- * @param {"people"|"style"} kind - Which setting to change.
- * @param {string|number} value - New setting value from its button.
- */
-// 3) Home: reconfigure state, invalidate obsolete pose selections and final photos.
+
+// 3) Home: reconfigure state, invalidate obsolete pose selections and AI results.
 function resetRecommendations() {
   state.poseIndex = 0;
   state.recommendationsReady = false;
   state.suggestions = [];
+  state.aiValidation = null;
+  state.aiValidationError = null;
+  state.aiAnalysis = null;
+  state.aiCandidates = [];
+  state.aiPreviewByPose = {};
+  state.previewImage = null;
+  state.similarityResult = null;
+  state.similarityLoading = false;
+  state.similarityError = null;
   state.poseId = null;
   state.capturedPhoto = null;
   state.photoTitle = "";
@@ -416,7 +423,10 @@ async function processFile(file) {
       state.photoTitle = "";
       state.retakeNotes = [];
       state.retakeTitle = "";
+      state.similarityResult = null;
+      state.similarityError = null;
       stopCamera();
+      runCaptureSimilarity();
     } else return;
     render();
     toast(
@@ -467,7 +477,40 @@ function takeInputPhoto() {
   }
 }
 
-// 4) Suggestions: optional ranking API, presets remain labeled as demo when no backend.
+// 4) Stage 1: AI Quality Gate (System-1) -> VLM Scene/Subject Analysis -> RAG Pose Candidates
+function formatCandidateTitle(cand, index) {
+  const meta = cand.metadata || {};
+  const tags = Array.isArray(meta.tags) ? meta.tags.filter(Boolean) : [];
+  if (tags.length) {
+    const label = tags.slice(0, 2).join(" · ");
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  }
+  const shot = meta.shot ? String(meta.shot).replace(/_/g, " ") : "";
+  if (shot) {
+    return `Pose ${index + 1}: ${shot.charAt(0).toUpperCase() + shot.slice(1)}`;
+  }
+  const stem = String(cand.filename || `Pose ${index + 1}`)
+    .replace(/\.[^.]+$/, "")
+    .replace(/[_-]+/g, " ");
+  return stem.charAt(0).toUpperCase() + stem.slice(1);
+}
+
+function formatCandidateDescription(cand, analysis) {
+  const meta = cand.metadata || {};
+  const parts = [];
+  if (meta.group_prompt) parts.push(meta.group_prompt);
+  if (Array.isArray(meta.poses) && meta.poses.length) {
+    parts.push(meta.poses.join(" "));
+  }
+  if (!parts.length && analysis?.placement_hint) {
+    parts.push(`Gợi ý bố cục: ${analysis.placement_hint}.`);
+  }
+  return (
+    parts.join(" ").trim() ||
+    "Tư thế được AI đề xuất phù hợp với bối cảnh và trang phục của bạn."
+  );
+}
+
 async function requestSuggestions() {
   if (!inputsReady()) {
     const missing = state.backgroundPhoto ? "group" : "background";
@@ -483,34 +526,82 @@ async function requestSuggestions() {
     return;
   }
   state.analyzing = true;
+  state.aiValidationError = null;
   state.recommendationsReady = true;
   state.page = "poses";
   render();
+
   try {
-    const ids = await loadRecommendations({
-      people: state.people,
-      style: state.style,
+    const res = await fetchPoseCandidates({
       backgroundImage: state.backgroundPhoto,
       peopleImage: state.groupPhoto,
+      people: state.people,
+      style: state.style,
+      topK: 6,
+      includePoseImages: true,
     });
-    state.suggestions = Array.isArray(ids) ? ids : [];
+    state.aiValidation = res.validation || null;
+    state.aiAnalysis = res.analysis || null;
+    const rawCandidates = Array.isArray(res.candidate_poses)
+      ? res.candidate_poses
+      : [];
+    state.aiCandidates = rawCandidates.map((cand, idx) => ({
+      id: cand.filename,
+      filename: cand.filename,
+      title: formatCandidateTitle(cand, idx),
+      description: formatCandidateDescription(cand, res.analysis),
+      previewUrl: cand.preview_b64
+        ? `data:image/jpeg;base64,${cand.preview_b64}`
+        : null,
+      relevanceScore: cand.relevance_score,
+      metadata: cand.metadata || {},
+      variant: idx % 6,
+    }));
+    state.suggestions = state.aiCandidates.map((c) => c.id);
+    if (state.aiCandidates.length) {
+      toast(`AI đã tìm thấy ${state.aiCandidates.length} mẫu pose phù hợp nhất!`);
+    }
+  } catch (error) {
+    if (error.status === 422) {
+      // System-1 quality gate rejected the images: return to Step 3 with detailed AI feedback
+      state.aiValidationError = error.detail || { message: error.message };
+      state.recommendationsReady = false;
+      state.page = "home";
+      state.wizardStep = 3;
+      toast("Ảnh đầu vào chưa đạt kiểm tra AI. Hãy xem hướng dẫn sửa bên dưới.");
+      return;
+    }
+    console.warn("Stage 1 AI pose candidates unavailable, using local presets:", error);
+    state.aiCandidates = [];
+    state.suggestions = [];
+    toast("AI backend chưa sẵn sàng, đang hiển thị bộ pose mẫu cục bộ.");
   } finally {
     state.analyzing = false;
-    if (state.page === "poses") render();
+    render();
   }
 }
 
-// 5) Offline-first preview: always show a detailed pose example, AI is optional.
+// 5) Offline-first pose detail + Stage 2 AI Composite Preview
 function showLocalPoseExample(id) {
   const detail = PoseDetailModal(id);
   if (detail) showModal(detail, "v9-pose-modal");
 }
-// AI preview: optional enhancement, not a prerequisite to choosing a pose.
-// 5) Preview: request AI composition from backend and display loading modal until response.
-/** @param {string} id - Pose preset ID supplied to the AI composition endpoint. */
-async function showPosePreview(id) {
+
+/** Stage 2: Request AI composite preview for the selected pose and display modal. */
+async function showPosePreview(id, { forceRegenerate = false } = {}) {
   const pose = poseList().find((p) => p.id === id);
   if (!pose) return;
+
+  const existingPreview = !forceRegenerate && state.aiPreviewByPose?.[id];
+  if (existingPreview) {
+    state.previewImage = existingPreview;
+    showModal(
+      `<h2>Xem trước với ảnh của bạn</h2><img class="ai-preview-image" src="${safe(existingPreview)}" alt="Ảnh xem trước cho tư thế ${safe(pose.title)}"><div class="modal-actionbar"><button class="btn btn-outline" data-action="modal-close">Đóng</button><button class="btn btn-outline" data-action="retry-preview" data-id="${safe(id)}">Tạo lại</button><button class="btn btn-primary" data-action="select-pose" data-id="${safe(id)}">Chọn pose & chụp</button></div>`,
+      "pose-detail-modal",
+    );
+    return;
+  }
+
   const ctrl = new AbortController();
   state.pendingPreview = ctrl;
   loadingModal(
@@ -520,20 +611,28 @@ async function showPosePreview(id) {
   const slowTimer = setTimeout(() => {
     if (state.pendingPreview === ctrl && $("#aiLoadingMessage"))
       $("#aiLoadingMessage").textContent =
-        "Xử lý đang lâu hơn bình thường. Bạn có thể tiếp tục chờ hoặc hủy.";
+        "AI diffusion đang dựng ánh sáng & tư thế (có thể mất 15–60 giây). Bạn có thể tiếp tục chờ hoặc hủy.";
   }, 6500);
   try {
-    const photo = await previewPose({
+    const previewRes = await previewPose({
       poseId: id,
+      selectedPoseFilename: pose.filename || pose.id,
       people: state.people,
       style: state.style,
       backgroundImage: state.backgroundPhoto,
       peopleImage: state.groupPhoto,
+      analysis: state.aiAnalysis,
       signal: ctrl.signal,
     });
     if (state.pendingPreview !== ctrl) return;
+    const photo = previewRes.imageUrl;
+    state.aiPreviewByPose = { ...state.aiPreviewByPose, [id]: photo };
+    state.previewImage = photo;
+    const promptDetails = previewRes.fabricatedPrompt
+      ? `<details class="px-prompt-details"><summary>Xem prompt AI đã tổng hợp</summary><p>${safe(previewRes.fabricatedPrompt)}</p></details>`
+      : "";
     showModal(
-      `<h2>Xem trước với ảnh của bạn</h2><img class="ai-preview-image" src="${safe(photo)}" alt="Ảnh xem trước cho tư thế ${safe(pose.title)}"><div class="modal-actionbar"><button class="btn btn-outline" data-action="modal-close">Đóng</button><button class="btn btn-primary" data-action="select-pose" data-id="${safe(id)}">Chọn pose & chụp</button></div>`,
+      `<h2>Xem trước với ảnh của bạn</h2><img class="ai-preview-image" src="${safe(photo)}" alt="Ảnh xem trước cho tư thế ${safe(pose.title)}">${promptDetails}<div class="modal-actionbar"><button class="btn btn-outline" data-action="modal-close">Đóng</button><button class="btn btn-outline" data-action="retry-preview" data-id="${safe(id)}">Tạo lại</button><button class="btn btn-primary" data-action="select-pose" data-id="${safe(id)}">Chọn pose & chụp</button></div>`,
       "pose-detail-modal",
     );
   } catch (error) {
@@ -542,10 +641,9 @@ async function showPosePreview(id) {
       closeModal();
       return;
     }
-    // Giữ log kỹ thuật cho người phát triển; không đưa thông báo backend ra UI.
     console.warn("Pose preview is unavailable:", error);
     showModal(
-      `<h2>Chưa thể xem trước ảnh</h2><p>Chức năng xem trước tạm thời chưa khả dụng. Bạn vẫn có thể chọn tư thế và tiếp tục chụp.</p><div class="modal-actionbar"><button class="btn btn-outline" data-action="modal-close">Đóng</button><button class="btn btn-outline" data-action="retry-preview" data-id="${safe(id)}">Thử lại</button><button class="btn btn-primary" data-action="select-pose" data-id="${safe(id)}">Chọn pose & chụp</button></div>`,
+      `<h2>Chưa thể xem trước ảnh</h2><p>${safe(error.message || "Chức năng xem trước tạm thời chưa khả dụng. Bạn vẫn có thể chọn tư thế và tiếp tục chụp.")}</p><div class="modal-actionbar"><button class="btn btn-outline" data-action="modal-close">Đóng</button><button class="btn btn-outline" data-action="retry-preview" data-id="${safe(id)}">Thử lại</button><button class="btn btn-primary" data-action="select-pose" data-id="${safe(id)}">Chọn pose & chụp</button></div>`,
     );
   } finally {
     clearTimeout(slowTimer);
@@ -558,15 +656,50 @@ function cancelPreview() {
   closeModal();
 }
 function selectPose(id) {
-  if (!poseList().some((p) => p.id === id)) return;
+  const pose = poseList().find((p) => p.id === id);
+  if (!pose) return;
   cancelPreview();
   state.poseId = id;
+  state.previewImage = state.aiPreviewByPose?.[id] || pose.previewUrl || null;
   state.capturedPhoto = null;
   state.photoTitle = "";
+  state.similarityResult = null;
+  state.similarityError = null;
   state.camera.showPoseOverlay = true;
   state.retakeNotes = [];
   state.retakeTitle = "";
   navigate("capture");
+}
+
+// 5b) Stage 3: Post-Capture Similarity Check (d1-omni-2b Preview/Pose vs. Captured Photo)
+async function runCaptureSimilarity() {
+  const pose = currentPose();
+  if (!pose || !state.capturedPhoto) return;
+  const referenceImage =
+    state.aiPreviewByPose?.[pose.id] || state.previewImage || pose.previewUrl;
+  if (!referenceImage) return;
+
+  state.similarityLoading = true;
+  state.similarityError = null;
+  if (state.page === "result") render();
+
+  try {
+    const res = await evaluateCaptureSimilarity({
+      previewImage: referenceImage,
+      capturedImage: state.capturedPhoto,
+    });
+    state.similarityResult = res;
+    const coaching = buildSimilarityCoaching(res);
+    state.retakeTitle = coaching.title;
+    state.retakeNotes = [...coaching.tips];
+  } catch (error) {
+    console.warn("Stage 3 similarity check unavailable:", error);
+    state.similarityError =
+      "Chưa kết nối được dịch vụ chấm điểm AI (System-1). Đang hiển thị gợi ý chuẩn.";
+  } finally {
+    state.similarityLoading = false;
+    if (state.page === "result") render();
+  }
 }
 
 // 6) Final camera: flip front/back, hardware zoom, photo shutter.
@@ -612,7 +745,10 @@ async function shutter() {
     state.photoTitle = "";
     state.retakeNotes = [];
     state.retakeTitle = "";
+    state.similarityResult = null;
+    state.similarityError = null;
     stopCamera();
+    runCaptureSimilarity();
     toast("Đã chụp ảnh! Hãy kiểm tra kết quả.");
   } catch (error) {
     toast(error.message || "Không chụp được ảnh.");
@@ -660,12 +796,14 @@ function countdownShutter() {
 }
 // 6b) When Retake is requested, navigate straight to camera and pin pose advice beside it.
 function retakeWithNotes() {
-  const feedback = retakeCoaching(); // Uses the pose selected for the photo just captured.
+  const feedback = retakeCoaching();
   state.retakeTitle = feedback.title;
   state.retakeNotes = [...feedback.tips];
   state.capturedPhoto = null;
+  state.similarityResult = null;
+  state.similarityError = null;
   navigate("capture");
-  cameraStart(); // Retake is an explicit camera action; reopen it immediately.
+  cameraStart();
   toast("Xem gợi ý điều chỉnh ngay trên màn hình camera.");
 }
 // 7) Library operations.
@@ -689,7 +827,6 @@ async function refreshLibrary() {
 }
 async function approve() {
   if (state.busy || !state.capturedPhoto || !currentPose()) return;
-  // Validate before writing; keep the user-entered name if the write fails.
   const raw = document.querySelector("#photoTitle")?.value ?? state.photoTitle;
   const error = validatePhotoTitle(raw);
   if (error) {
@@ -722,6 +859,7 @@ async function approve() {
     await storeAlbum(album);
     state.capturedPhoto = null;
     state.photoTitle = "";
+    state.similarityResult = null;
     toast(`Đã lưu “${title}” vào thư viện.`);
     navigate("library");
   } catch (error) {
@@ -810,6 +948,7 @@ main.addEventListener("click", async (event) => {
     case "retake-camera":
       state.capturedPhoto = null;
       state.photoTitle = "";
+      state.similarityResult = null;
       render();
       await cameraStart();
       break;
@@ -834,7 +973,7 @@ main.addEventListener("click", async (event) => {
       break;
     case "toggle-more":
       navigate("poses");
-      break; // Deprecated: six poses are visible by default in v12.
+      break;
     case "open-pose-example":
       showLocalPoseExample(button.dataset.id);
       break;
@@ -879,6 +1018,9 @@ main.addEventListener("click", async (event) => {
       break;
     case "go-results":
       navigate("result");
+      break;
+    case "evaluate-similarity":
+      await runCaptureSimilarity();
       break;
     case "retake":
       retakeWithNotes();
@@ -992,7 +1134,7 @@ $("#modalRoot").addEventListener("click", async (event) => {
       await showPosePreview(button.dataset.id);
       break;
     case "retry-preview":
-      await showPosePreview(button.dataset.id);
+      await showPosePreview(button.dataset.id, { forceRegenerate: true });
       break;
     case "take-input-photo":
       takeInputPhoto();
@@ -1050,8 +1192,7 @@ $("#guestBtn").addEventListener("click", () =>
 $("#registerBtn").addEventListener("click", () => showAuthView("signup"));
 $("#backToLoginBtn").addEventListener("click", () => showAuthView("login"));
 $("#resetPasswordBtn").addEventListener("click", forgotPasswordModal);
-// V11 Appearance studio: V6 visual gradient palette + nine live font samples.
-/** Re-render the swatches and fonts without losing the scroll position of the modal. */
+
 function refreshAppearancePanel() {
   const panel = $("#appearancePanel");
   if (!panel) return;
@@ -1083,8 +1224,6 @@ $("#modalRoot").addEventListener("click", (event) => {
     refreshAppearancePanel();
   }
 });
-// FontFaceSet audit updates disabled ornament options when webfonts finish loading.
-// Audit is nonblocking and not required for the core app to start offline.
 window.addEventListener("poseximi-font-audit", () => {
   const panel = $("#appearancePanel");
   if (!panel) return;
@@ -1123,7 +1262,6 @@ window.addEventListener("beforeunload", () => {
   stopCamera();
   stopInputCamera();
 });
-// Restore guest only from browser storage. Restore authenticated user from server cookie.
 initAppearance();
 signupValidator.update();
 auditFonts().catch((error) => console.warn("Font audit:", error));
@@ -1142,5 +1280,4 @@ if (!state.user) {
     .catch(() => {});
 }
 
-// Attach icons to static account actions; new components render Tabler icons directly.
 decorateIcons(document);

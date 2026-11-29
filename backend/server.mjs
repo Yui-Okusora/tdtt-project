@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createPool } from "./pool.mjs";
 import { createMailer } from "./mailer.mjs";
 import { createAuthHandler } from "./auth.mjs";
+import { createAiProxy } from "./ai-proxy.mjs";
 import { checkSecrets, HOST, PORT } from "./env.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -51,17 +52,23 @@ checkSecrets();
 const pool = await createPool();
 const mail = await createMailer();
 const handleAuth = createAuthHandler({ pool, mail, secret: process.env.OTP_SECRET });
+const handleAiProxy = createAiProxy({ aiBaseUrl: process.env.AI_BACKEND_URL });
+
 const server = http.createServer(async (req, res) => {
   let path;
   try { path = new URL(req.url || "/", "http://localhost").pathname; }
   catch { return errorResponse(res, 400, "URL không hợp lệ."); }
   if (path.startsWith("/api/auth/")) return handleAuth(req, res, path);
+  if (path === "/api/v1" || path.startsWith("/api/v1/")) return handleAiProxy(req, res);
   if (path.startsWith("/api/")) return errorResponse(res, 404, "API không tồn tại.");
   try { return await serveFrontend(req, res, path); }
   catch (error) { console.error(error); return errorResponse(res, 500, "Có lỗi máy chủ."); }
 });
 
-server.listen(PORT, HOST, () => console.log(`PoseXimi: http://localhost:${PORT}`));
+server.listen(PORT, HOST, () => {
+  console.log(`PoseXimi: http://${HOST}:${PORT}`);
+  console.log(`PoseXimi AI Proxy (/api/v1/*) -> ${process.env.AI_BACKEND_URL || "http://127.0.0.1:8001"}`);
+});
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, () => server.close(() => pool.end().finally(() => process.exit(0))));
 }

@@ -32,6 +32,7 @@ const APP_FILES = [
   "./css/v11-v6-elements.css",
   "./css/v12-integration.css",
   "./css/upload-demo-v14.css",
+  "./css/ai-integration.css",
   "./js/design-system/tokens.js",
   "./js/components/primitives.js",
   "./js/components/MainLayout.js",

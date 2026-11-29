@@ -142,3 +142,51 @@ Kiểm thử này dùng database/mail giả lập trong bộ test để kiểm t
 - Cấu hình TLS PostgreSQL phù hợp nhà cung cấp (`PGSSLMODE=require` khi cần, xác minh CA).
 - Có thể lập lịch xóa các `user_sessions`, `password_reset_tokens`, `email_verification_codes` quá hạn để tránh tích lũy dữ liệu.
 - Các tài khoản cũ trong `.local-data/users.json` **không được tự động nhập sang PostgreSQL**. Cần migration riêng nếu muốn giữ dữ liệu trước đó.
+
+
+## 7. Tích hợp AI Backend Pipeline (FastAPI + Reverse Proxy)
+
+Codebase đã được tích hợp đầy đủ 3 giai đoạn của pipeline AI (`backend/ai/pose_pipeline_plugin.py`) và reverse proxy tự động qua Node.js (`backend/ai-proxy.mjs`):
+
+1. **Cài đặt thư viện Python cho AI Backend:**
+
+```bash
+pip install -r backend/ai/requirements.txt
+```
+
+2. **Cấu hình biến môi trường trong `.env`:**
+
+```dotenv
+AI_BACKEND_URL=http://127.0.0.1:8001
+AI_HOST=127.0.0.1
+AI_PORT=8001
+ROUTER_URL=http://127.0.0.1:8000
+DB_DSN=postgresql://postgres:YOUR_DB_PASSWORD@localhost:5432/poseximi
+SYS1_MODEL=d1-omni-2b
+VLM_MODEL=qwen-3.5-9b-vision
+EMBED_MODEL=bge-m3
+RERANK_MODEL=bge-reranker-v2-m3
+POSE_TOP_K=6
+SIMILARITY_PASS_THRESHOLD=70.0
+```
+
+3. **Khởi chạy song song AI Backend (Python) và Web/Auth Backend (Node.js):**
+
+- Terminal 1 (Python FastAPI AI service):
+  ```bash
+  npm run start:ai
+  # hoặc: uvicorn backend.ai.pose_pipeline_plugin:app --host 127.0.0.1 --port 8001
+  ```
+- Terminal 2 (Node.js Server + Frontend + Auth + AI Proxy):
+  ```bash
+  npm start
+  ```
+
+4. **Các API AI đã liên kết qua cùng domain (`/api/v1/*`):**
+
+| Method | Endpoint | Giai đoạn | Chức năng |
+| --- | --- | --- | --- |
+| POST | `/api/v1/pose-candidates` | Stage 1 | Kiểm tra chất lượng ảnh (System-1 `d1-omni-2b`), phân tích bối cảnh/chủ thể (VLM `qwen-3.5-9b-vision`), truy xuất & xếp hạng pose (`pgvector` + `bge-reranker-v2-m3`) |
+| POST | `/api/v1/preview` | Stage 2 | Sinh ảnh ghép thử nhân vật vào bối cảnh theo tư thế đã chọn |
+| POST | `/api/v1/similarity` | Stage 3 | Chấm điểm tương đồng (0–100%) giữa ảnh xem trước/mẫu và ảnh người dùng chụp thực tế |
+| GET | `/api/v1/health` | Health | Kiểm tra trạng thái dịch vụ AI và cấu hình model |

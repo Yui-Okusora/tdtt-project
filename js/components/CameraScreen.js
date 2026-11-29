@@ -7,6 +7,15 @@ import { CAMERA_TIMERS } from "../design-system/tokens.js";
 
 const cameraButton = (action, icon, label, extra = "") =>
   `<button type="button" class="px-camera-control" data-action="${action}" aria-label="${safe(label)}" title="${safe(label)}" ${extra}>${iconMarkup(icon)}<span>${safe(label)}</span></button>`;
+
+function renderCornerPoseReference(pose) {
+  const refImg = state.aiPreviewByPose?.[pose.id] || pose.previewUrl;
+  if (refImg) {
+    return `<img class="pose-illustration px-pose-real-img" src="${safe(refImg)}" alt="${safe(pose.title)}" />`;
+  }
+  return poseSVG(state.people, pose.variant ?? 0, state.background, state.style);
+}
+
 export function CameraScreen() {
   const pose = currentPose();
   if (!pose)
@@ -14,6 +23,7 @@ export function CameraScreen() {
   const live = Boolean(state.camera.stream),
     photo = state.capturedPhoto;
   const camera = state.camera;
+  const hasAiComposite = Boolean(state.aiPreviewByPose?.[pose.id]);
   return `<section class="px-camera-screen ${camera.capturing ? "is-taking-photo" : ""}" id="pxCameraScreen" aria-label="Studio camera">
  <div class="px-camera-viewport ${camera.facing === "user" ? "is-selfie" : ""}" id="captureDropzone">
    ${
@@ -27,8 +37,8 @@ export function CameraScreen() {
    ${
      camera.showPoseOverlay && !photo ?
        `<aside class="px-pose-note" style="opacity:${camera.overlayOpacity}" aria-label="Ảnh mẫu tư thế đang chọn">
-     <div class="px-pose-note-head"><span>POSE MẪU</span><button type="button" class="px-pose-note-close" data-action="toggle-pose-overlay" aria-label="Ẩn ảnh mẫu" title="Ẩn ảnh mẫu">×</button></div>
-     <div class="px-pose-note-image">${poseSVG(state.people, pose.variant, state.background, state.style)}</div>
+     <div class="px-pose-note-head"><span>${hasAiComposite ? "AI PREVIEW" : "POSE MẪU"}</span><button type="button" class="px-pose-note-close" data-action="toggle-pose-overlay" aria-label="Ẩn ảnh mẫu" title="Ẩn ảnh mẫu">×</button></div>
+     <div class="px-pose-note-image">${renderCornerPoseReference(pose)}</div>
    </aside>`
      : ""
    }

@@ -20,6 +20,15 @@ export const state = {
   photoTitle: "",
   poseId: null,
   suggestions: [],
+  // Live AI Pipeline state (Stage 1 -> Stage 2 -> Stage 3)
+  aiValidation: null,
+  aiValidationError: null,
+  aiAnalysis: null,
+  aiCandidates: [],
+  aiPreviewByPose: {},
+  similarityResult: null,
+  similarityLoading: false,
+  similarityError: null,
   showAllPoses: false,
   recommendationsReady: false,
   analyzing: false,
@@ -55,6 +64,9 @@ export const state = {
   retakeTitle: "",
 };
 export function poseList() {
+  if (Array.isArray(state.aiCandidates) && state.aiCandidates.length > 0) {
+    return state.aiCandidates;
+  }
   const key =
     state.people === 1
       ? "solo"

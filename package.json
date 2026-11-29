@@ -1,13 +1,15 @@
 {
   "name": "poseximi-backend",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=20.12.0" },
   "scripts": {
     "start": "node server.mjs",
+    "start:ai": "uvicorn backend.ai.pose_pipeline_plugin:app --host 127.0.0.1 --port 8001",
     "db:migrate": "node backend/migrate.mjs",
-    "test:auth": "node --test tests/backend-auth.test.mjs"
+    "test:auth": "node --test tests/backend-auth.test.mjs",
+    "test:ai": "node --test tests/ai-integration.test.mjs"
   },
   "dependencies": {
     "nodemailer": "^7.0.0",
