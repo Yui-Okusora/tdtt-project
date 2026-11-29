@@ -48,6 +48,10 @@ import {
   registerAccount,
   currentAccount,
   logoutAccount,
+  verifyEmail,
+  resendVerification,
+  forgotPassword,
+  resetPassword,
 } from "./services/auth.js";
 import { retakeCoaching } from "./services/pose-feedback.js";
 import {
@@ -203,6 +207,54 @@ function authFeedback(id, message, success = false) {
   node.textContent = message;
   node.classList.toggle("success", success);
 }
+let pendingAuthEmail = "";
+function verificationModal(email, message = "Nhập mã 6 chữ số được gửi đến email của bạn.") {
+  pendingAuthEmail = email;
+  showModal(
+    `<h2>Xác nhận email</h2><p>Chúng tôi đã gửi mã đến <strong>${safe(email)}</strong>.</p>
+    <form id="verifyEmailForm" class="login-form px-auth-code-form">
+      <label for="verifyCode">Mã xác nhận (6 chữ số)</label>
+      <input id="verifyCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required />
+      <p id="verifyFeedback" class="auth-feedback" role="alert" hidden></p>
+      <button class="btn btn-primary btn-large" type="submit">Xác nhận email</button>
+    </form>
+    <p class="muted">${safe(message)}</p>
+    <div class="modal-actionbar"><button class="btn btn-outline" type="button" data-action="resend-verification">Gửi lại mã</button><button class="btn btn-outline" type="button" data-action="modal-close">Đóng</button></div>`,
+    "px-auth-modal",
+  );
+  $("#verifyCode").focus();
+}
+function forgotPasswordModal() {
+  showModal(
+    `<h2>Quên mật khẩu?</h2><p>Nhập email đã đăng ký để nhận mã xác nhận.</p>
+    <form id="forgotPasswordForm" class="login-form px-auth-code-form">
+      <label for="forgotEmail">Email tài khoản</label>
+      <input id="forgotEmail" name="email" type="email" autocomplete="email" placeholder="ban@example.com" required />
+      <p id="forgotFeedback" class="auth-feedback" role="alert" hidden></p>
+      <button class="btn btn-primary btn-large" type="submit">Gửi mã khôi phục</button>
+    </form>`,
+    "px-auth-modal",
+  );
+  const loginValue = $("#email").value.trim();
+  if (loginValue.includes("@")) $("#forgotEmail").value = loginValue;
+  $("#forgotEmail").focus();
+}
+function resetPasswordModal(email, note = "") {
+  pendingAuthEmail = email;
+  showModal(
+    `<h2>Đặt lại mật khẩu</h2><p>Nếu <strong>${safe(email)}</strong> đã được xác nhận, bạn sẽ nhận mã qua mail.</p>
+    <form id="resetPasswordForm" class="login-form px-auth-code-form">
+      <label for="resetCode">Mã từ email</label><input id="resetCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required />
+      <label for="resetNewPassword">Mật khẩu mới</label><input id="resetNewPassword" type="password" autocomplete="new-password" minlength="8" placeholder="Ít nhất 8 ký tự, có chữ in hoa" required />
+      <label for="resetConfirmPassword">Nhập lại mật khẩu</label><input id="resetConfirmPassword" type="password" autocomplete="new-password" required />
+      <p id="resetFeedback" class="auth-feedback" role="alert" hidden></p>
+      <button class="btn btn-primary btn-large" type="submit">Đổi mật khẩu</button>
+    </form><p class="muted">${safe(note)}</p>
+    <div class="modal-actionbar"><button class="btn btn-outline" type="button" data-action="resend-reset">Gửi lại mã</button><button class="btn btn-outline" type="button" data-action="modal-close">Hủy</button></div>`,
+    "px-auth-modal",
+  );
+  $("#resetCode").focus();
+}
 function showAuthView(view) {
   $("#loginView").hidden = view !== "login";
   $("#signupView").hidden = view !== "signup";
@@ -275,6 +327,8 @@ async function submitLogin(event) {
     enterStudio({ name: response.user.username, email: response.user.email });
   } catch (error) {
     authFeedback("#loginFeedback", error.message);
+    if (error.code === "EMAIL_NOT_VERIFIED" && error.email)
+      verificationModal(error.email);
   } finally {
     button.disabled = false;
   }
@@ -289,7 +343,7 @@ async function submitSignup(event) {
   try {
     const username = $("#signupUsername").value.trim(),
       email = $("#signupEmail").value.trim();
-    await registerAccount({
+    const result = await registerAccount({
       username,
       email,
       password: $("#signupPassword").value,
@@ -298,13 +352,12 @@ async function submitSignup(event) {
     signupValidator.reset();
     showAuthView("login");
     $("#email").value = username;
-    authFeedback(
-      "#loginFeedback",
-      "Tạo tài khoản thành công. Hãy đăng nhập.",
-      true,
-    );
+    verificationModal(result.email || email);
   } catch (error) {
-    authFeedback("#signupFeedback", error.message);
+    if (error.code === "EMAIL_DELIVERY_FAILED") {
+      showAuthView("login");
+      verificationModal(error.email, error.message);
+    } else authFeedback("#signupFeedback", error.message);
   } finally {
     button.disabled = false;
     button.textContent = "Tạo tài khoản ↗";
@@ -914,6 +967,24 @@ $("#modalRoot").addEventListener("click", async (event) => {
     case "modal-close":
       modalClose();
       break;
+    case "resend-verification": {
+      button.disabled = true;
+      try {
+        const result = await resendVerification({ email: pendingAuthEmail });
+        authFeedback("#verifyFeedback", result.message, true);
+      } catch (error) { authFeedback("#verifyFeedback", error.message); }
+      finally { button.disabled = false; }
+      break;
+    }
+    case "resend-reset": {
+      button.disabled = true;
+      try {
+        const result = await forgotPassword({ email: pendingAuthEmail });
+        authFeedback("#resetFeedback", result.message, true);
+      } catch (error) { authFeedback("#resetFeedback", error.message); }
+      finally { button.disabled = false; }
+      break;
+    }
     case "cancel-preview":
       cancelPreview();
       break;
@@ -940,6 +1011,37 @@ $("#modalRoot").addEventListener("click", async (event) => {
       break;
   }
 });
+$("#modalRoot").addEventListener("submit", async (event) => {
+  const form = event.target;
+  if (!["verifyEmailForm", "forgotPasswordForm", "resetPasswordForm"].includes(form.id)) return;
+  event.preventDefault();
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    if (form.id === "verifyEmailForm") {
+      const result = await verifyEmail({ email: pendingAuthEmail, code: $("#verifyCode").value.trim() });
+      modalClose();
+      authFeedback("#loginFeedback", result.message, true);
+    } else if (form.id === "forgotPasswordForm") {
+      const email = $("#forgotEmail").value.trim();
+      const result = await forgotPassword({ email });
+      resetPasswordModal(email, result.message);
+    } else {
+      const code = $("#resetCode").value.trim();
+      const newPassword = $("#resetNewPassword").value;
+      if (newPassword !== $("#resetConfirmPassword").value)
+        throw new Error("Hai mật khẩu không khớp.");
+      const result = await resetPassword({ email: pendingAuthEmail, code, newPassword });
+      modalClose();
+      showAuthView("login");
+      authFeedback("#loginFeedback", result.message, true);
+    }
+  } catch (error) {
+    const output = form.id === "verifyEmailForm" ? "#verifyFeedback" :
+      form.id === "forgotPasswordForm" ? "#forgotFeedback" : "#resetFeedback";
+    authFeedback(output, error.message);
+  } finally { button.disabled = false; }
+});
 $("#loginForm").addEventListener("submit", submitLogin);
 $("#signupForm").addEventListener("submit", submitSignup);
 $("#guestBtn").addEventListener("click", () =>
@@ -947,11 +1049,7 @@ $("#guestBtn").addEventListener("click", () =>
 );
 $("#registerBtn").addEventListener("click", () => showAuthView("signup"));
 $("#backToLoginBtn").addEventListener("click", () => showAuthView("login"));
-$("#resetPasswordBtn").addEventListener("click", () =>
-  showModal(
-    '<h2>Đặt lại mật khẩu</h2><p>Chức năng đặt lại mật khẩu hiện chưa khả dụng. Vui lòng thử lại sau.</p><div class="modal-actionbar"><button class="btn btn-primary" data-action="modal-close">Đóng</button></div>',
-  ),
-);
+$("#resetPasswordBtn").addEventListener("click", forgotPasswordModal);
 // V11 Appearance studio: V6 visual gradient palette + nine live font samples.
 /** Re-render the swatches and fonts without losing the scroll position of the modal. */
 function refreshAppearancePanel() {
