@@ -1,4 +1,20 @@
 /* SIGN UP: reuse login's exact split layout, do not change the existing login structure. */
+.px-auth-modal .px-auth-code-form {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0;
+}
+.px-auth-modal .px-auth-code-form input {
+  width: 100%;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font: inherit;
+}
+.px-auth-modal .px-auth-code-form label {
+  font-size: 13px;
+  font-weight: 700;
+}
 .signup-view .login-panel {
   background: var(--white);
 }

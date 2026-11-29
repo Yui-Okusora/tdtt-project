@@ -19,6 +19,8 @@ async function request(path, body) {
         payload.message || `Máy chủ trả về lỗi ${response.status}.`,
       );
       error.status = response.status;
+      error.code = payload.code;
+      error.email = payload.email;
       throw error;
     }
     return payload;
@@ -41,3 +43,11 @@ export const loginAccount = ({ username, password }) =>
   request("login", { username, password });
 export const currentAccount = () => request("me");
 export const logoutAccount = () => request("logout", {});
+export const verifyEmail = ({ email, code }) =>
+  request("verify-email", { email, code });
+export const resendVerification = ({ email }) =>
+  request("resend-verification", { email });
+export const forgotPassword = ({ email }) =>
+  request("forgot-password", { email });
+export const resetPassword = ({ email, code, newPassword }) =>
+  request("reset-password", { email, code, newPassword });
