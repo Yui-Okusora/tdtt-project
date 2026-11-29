@@ -1,192 +1,230 @@
-# PoseXimi — Backend PostgreSQL & xác nhận qua email
+# Hướng dẫn Cài đặt & Khởi chạy Hệ thống PoseXimi (Fullstack + AI Pipeline)
 
-## 1. Có gì mới?
+Tài liệu này hướng dẫn chi tiết cách thiết lập cơ sở dữ liệu, cấu hình biến môi trường, khởi chạy dịch vụ **Node.js (Web + Auth + Reverse Proxy)** cùng **Python FastAPI (AI Pose Pipeline)** và kiểm thử toàn bộ luồng hoạt động của dự án **PoseXimi**.
 
-- Backend Node.js kết nối **PostgreSQL**; không còn dùng `.local-data/users.json` và session RAM.
-- Đăng ký tạo tài khoản ở trạng thái `is_verified = false` và gửi **OTP 6 số** qua SMTP.
-- Xác nhận email trước khi đăng nhập; có chức năng gửi lại mã.
-- Quên mật khẩu: nhập email → nhận OTP → nhập OTP, mật khẩu mới → xác nhận.
-- Đổi mật khẩu làm **thu hồi mọi phiên đăng nhập cũ**.
-- Các mã chỉ còn hiệu lực **10 phút**, dùng **một lần**, tối đa **5 lần nhập sai**; giới hạn 60 giây giữa các lần gửi và tối đa 5 mã/giờ/tài khoản.
-- Database lưu **HMAC của OTP**, không lưu mã thật; mật khẩu lưu hash `scrypt` cùng salt riêng; phiên đăng nhập lưu hash SHA-256 của cookie.
+---
 
-> Lưu ý: Sơ đồ v0.1 có 4 bảng; thêm bảng `email_verification_codes` và cột `failed_attempts` trong `password_reset_tokens` để thực hiện xác nhận mail an toàn. `user_images` hiện chỉ có schema, chưa có API tải/lưu ảnh vào cloud.
+## 1. Kiến trúc tổng quan
 
-## 2. Cài PostgreSQL
+Hệ thống gồm 4 thành phần chính phối hợp với nhau:
 
-Yêu cầu: **Node.js >= 20.12** và PostgreSQL >= 13.
-
-Trong `psql` (với quyền tạo database):
-
-```sql
-CREATE DATABASE poseximi;
+```text
+[Trình duyệt / PWA]
+        │  HTTP (Port 5500)
+        ▼
+[Node.js Server - backend/server.mjs]
+   ├── Static Frontend (index.html, js/, css/, assets/)
+   ├── Auth & User Storage API (/api/auth/*, /api/images/*)
+   └── AI Reverse Proxy (/api/v1/*) ──► [Python FastAPI AI - Port 8001]
+                                              │  (backend/ai/pose_pipeline_plugin.py)
+                                              ├──► [PostgreSQL + pgvector - Port 5432]
+                                              └──► [AI Model Router - Port 8000]
+                                                     ├── d1-omni-2b (System-1 Validate & Similarity)
+                                                     ├── qwen-3.5-9b-vision (VLM Scene Analysis)
+                                                     ├── bge-m3 & bge-reranker-v2-m3 (RAG & Rerank)
+                                                     └── Image Edit Engine (/v1/images/edits)
 ```
 
-Đặt mật khẩu riêng cho tài khoản PostgreSQL; ở môi trường thật nên tạo user chỉ có quyền cần thiết, không dùng superuser.
+---
 
-Các file SQL độc lập và được chạy lần lượt theo tên:
+## 2. Yêu cầu hệ thống (Prerequisites)
 
-| File | Nội dung |
-| --- | --- |
-| `backend/sql/001_users.sql` | Bảng `users` và unique index không phân biệt hoa/thường |
-| `backend/sql/002_user_images.sql` | Bảng `user_images`, khóa ngoại và index |
-| `backend/sql/003_user_sessions.sql` | Bảng `user_sessions`, index |
-| `backend/sql/004_password_reset_tokens.sql` | Bảng `password_reset_tokens`, index |
-| `backend/sql/005_email_verification_codes.sql` | Bảng mới cho OTP xác minh email |
-| `backend/sql/006_updated_at.sql` | Trigger tự cập nhật `users.updated_at` |
+Trước khi bắt đầu, hãy đảm bảo máy chủ/máy cá nhân đã cài đặt:
 
-Chạy **từ thư mục `PoseXimi_v2.1`**:
+1. **Node.js**: Phiên bản `>= 18.x` (khuyến nghị `20 LTS`) đi kèm `npm`.
+2. **Python**: Phiên bản `>= 3.10` đi kèm `pip` và `venv`.
+3. **PostgreSQL**: Phiên bản `>= 15` đã cài đặt extension **`pgvector`**.
+4. **AI Model Router**: Dịch vụ inference đang chạy (mặc định tại `http://127.0.0.1:8000`) và phục vụ đầy đủ các model:
+   - `d1-omni-2b` (endpoint `/v1/systemone`)
+   - `qwen-3.5-9b-vision` (endpoint `/v1/chat/completions`)
+   - `bge-m3` (endpoint `/v1/embeddings`)
+   - `bge-reranker-v2-m3` (endpoint `/v1/rerank`)
+   - Model chỉnh sửa/ghép ảnh (endpoint `/v1/images/edits`)
+
+---
+
+## 3. Cấu hình biến môi trường (`.env`)
+
+Sao chép file mẫu `.env.example` thành `.env` tại thư mục gốc dự án (`tdtt-project-main/`):
+
+```bash
+cp .env.example .env
+```
+
+Mở file `.env` và cập nhật các thông số phù hợp với môi trường của bạn:
+
+```env
+# --- Cấu hình Web & Node.js Server ---
+PORT=5500
+APP_ORIGIN=http://localhost:5500
+AI_BACKEND_URL=http://127.0.0.1:8001
+
+# --- Cấu hình Cơ sở dữ liệu PostgreSQL ---
+DATABASE_URL=postgresql://poseximi:poseximi@127.0.0.1:5432/poseximi
+DB_DSN=postgresql://poseximi:poseximi@127.0.0.1:5432/poseximi
+DB_POOL_MIN_SIZE=1
+DB_POOL_MAX_SIZE=10
+
+# --- Bảo mật & Gửi Email xác thực (Auth) ---
+OTP_SECRET=change-this-to-a-long-random-secret
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=your-email@gmail.com
+SMTP_PASS=your-app-password
+MAIL_FROM="PoseXimi <your-email@gmail.com>"
+
+# --- Cấu hình AI Pipeline (Python FastAPI) ---
+ROUTER_URL=http://127.0.0.1:8000
+SYS1_MODEL=d1-omni-2b
+VLM_MODEL=qwen-3.5-9b-vision
+EMBED_MODEL=bge-m3
+RERANK_MODEL=bge-reranker-v2-m3
+POSE_TOP_K=5
+SIMILARITY_PASS_THRESHOLD=70.0
+REWARM_AFTER_GEN=true
+```
+
+> **Lưu ý:** Nếu đặt `SMTP_HOST` trống hoặc ở chế độ dev, kiểm tra console của Node.js server để xem log mã OTP xác thực khi đăng ký tài khoản mới.
+
+---
+
+## 4. Thiết lập Cơ sở dữ liệu (PostgreSQL + pgvector)
+
+### 4.1. Tạo Database và kích hoạt `pgvector`
+
+Đăng nhập vào PostgreSQL (`psql -U postgres`) và chạy các lệnh sau:
+
+```sql
+CREATE USER poseximi WITH PASSWORD 'poseximi';
+CREATE DATABASE poseximi OWNER poseximi;
+\c poseximi
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+### 4.2. Chạy Migration cho hệ thống người dùng (Auth & Sessions)
+
+Chạy script migration có sẵn để tạo các bảng `users`, `user_images`, `user_sessions`, `password_reset_tokens`, `email_verification_codes`:
+
+```bash
+node backend/migrate.mjs
+```
+
+### 4.3. Kiểm tra bảng dữ liệu mẫu tư thế (`pose_templates`)
+
+Pipeline AI Stage 1 truy vấn bảng `pose_templates` trong PostgreSQL. Hãy đảm bảo bảng này đã được tạo và nạp dữ liệu vector embedding từ kho dữ liệu pose của bạn với các cột chính:
+- `filename` (`TEXT`)
+- `image_path` (`TEXT` — đường dẫn tuyệt đối hoặc tương đối hợp lệ tới file ảnh pose trên đĩa)
+- `raw_json` (`JSONB` — chứa `shot`, `angle`, `support`, `prop`, `poses`, `group_prompt`, `tags`)
+- `valid` (`BOOLEAN`)
+- `count` (`INTEGER` — số người trong khung hình, từ $1$ đến $4$)
+- `support` (`TEXT` — `lying`, `seated`, `leaning`, `airborne`, `ground`)
+- `prop` (`TEXT`, nullable)
+- `embedding` (`VECTOR` — vector đầu ra từ `bge-m3`)
+
+---
+
+## 5. Cài đặt thư viện (Dependencies)
+
+### 5.1. Cài đặt gói Node.js
+
+Tại thư mục gốc `tdtt-project-main/`:
 
 ```bash
 npm install
 ```
 
-Sao chép `.env.example` thành `.env`, chỉnh cấu hình:
-
-```dotenv
-PORT=5500
-DATABASE_URL=postgresql://postgres:YOUR_DB_PASSWORD@localhost:5432/poseximi
-PGSSLMODE=disable
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=465
-SMTP_SECURE=true
-SMTP_USER=your-email@gmail.com
-SMTP_PASS=your-google-app-password
-MAIL_FROM="PoseXimi <your-email@gmail.com>"
-OTP_SECRET=PASTE_RANDOM_SECRET_AT_LEAST_32_CHARACTERS
-```
-
-`OTP_SECRET` phải là chuỗi ngẫu nhiên mạnh, bí mật, ổn định giữa các lần restart; ví dụ tạo bằng:
+### 5.2. Tạo môi trường ảo và cài đặt gói Python
 
 ```bash
-node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
-```
+# Tạo virtual environment
+python3 -m venv .venv
 
-Với Gmail có bật **xác minh 2 bước**, dùng **App Password** cho `SMTP_PASS`, không phải mật khẩu đăng nhập Gmail. Email gửi đi cần cấu hình SMTP hoạt động và quyền gửi mail hợp lệ. Không đẩy `.env` lên GitHub; đã có `.gitignore`.
+# Kích hoạt virtual environment
+# Trên Linux / macOS:
+source .venv/bin/activate
+# Trên Windows (PowerShell):
+# .venv\Scripts\Activate.ps1
 
-```bash
-npm run db:migrate
-npm start
-```
-
-Mở `http://localhost:5500`. Các lệnh `node server.mjs` và `npm start` đều chạy backend mới. **Không mở `index.html` bằng `file://` hoặc chỉ chạy Live Server** khi cần test email/PostgreSQL, vì chúng không khởi động API.
-
-### Chạy SQL riêng (không dùng Node)
-
-Mở `psql` sau khi tạo database và chạy lần lượt:
-
-```sql
-\i backend/sql/001_users.sql
-\i backend/sql/002_user_images.sql
-\i backend/sql/003_user_sessions.sql
-\i backend/sql/004_password_reset_tokens.sql
-\i backend/sql/005_email_verification_codes.sql
-\i backend/sql/006_updated_at.sql
-```
-
-Các file sử dụng `CREATE TABLE IF NOT EXISTS` nên có thể chạy lại, nhưng **không tự chuyển dữ liệu** từ schema khác nếu bảng cũ đã tồn tại. Khi nâng cấp hệ thống thực tế cần migration ALTER TABLE phù hợp.
-
-## 3. API đã bổ sung
-
-Tất cả API POST nhận JSON, chạy cùng domain với PWA (`/api/auth/...`), không cần CORS.
-
-| Method | Endpoint | JSON body | Kết quả |
-| --- | --- | --- | --- |
-| POST | `/api/auth/register` | `username`, `email`, `password` | Tạo tài khoản chưa xác nhận, gửi mã |
-| POST | `/api/auth/verify-email` | `email`, `code` | Đánh dấu `is_verified=true` |
-| POST | `/api/auth/resend-verification` | `email` | Yêu cầu gửi mã mới |
-| POST | `/api/auth/login` | `username` (hoặc email), `password` | Phiên cookie HttpOnly nếu email đã xác nhận |
-| GET | `/api/auth/me` | Không có | Thông tin tài khoản từ session PostgreSQL |
-| POST | `/api/auth/logout` | `{}` | Xóa session và cookie |
-| POST | `/api/auth/forgot-password` | `email` | Gửi OTP đặt lại mật khẩu (nếu có tài khoản được xác nhận) |
-| POST | `/api/auth/reset-password` | `email`, `code`, `newPassword` | Đổi mật khẩu, thu hồi session cũ |
-
-Ví dụ xác nhận email:
-
-```bash
-curl -X POST http://localhost:5500/api/auth/verify-email \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"ban@example.com","code":"123456"}'
-```
-
-Ví dụ thay mật khẩu:
-
-```bash
-curl -X POST http://localhost:5500/api/auth/reset-password \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"ban@example.com","code":"123456","newPassword":"MyNewPassword1"}'
-```
-
-## 4. Demo trực tiếp
-
-1. Tạo tài khoản bằng email thật. API gửi mã; app tự mở hộp thoại **Xác nhận email**.
-2. Nhập mã từ email → nhận thông báo thành công → đăng nhập.
-3. Đăng xuất → **Quên mật khẩu?** → nhập email.
-4. Nhập mã vừa nhận, mật khẩu mới có >=8 ký tự và >=1 chữ in hoa → xác nhận → đăng nhập bằng mật khẩu mới.
-5. Thử nhập sai mã 5 lần, dùng lại mã đã sử dụng, hoặc đợi 10 phút để demo nhánh báo lỗi.
-
-**Quan trọng cho báo cáo:** Đây là luồng **gửi email thật qua SMTP**, không phải mock demo. Không có SMTP hoặc PostgreSQL khả dụng thì không thể chạy end-to-end; script test có dùng mailer và DB giả lập **chỉ để kiểm thử tự động**.
-
-## 5. Kiểm thử
-
-```bash
-npm run test:auth
-```
-
-Kiểm thử này dùng database/mail giả lập trong bộ test để kiểm tra logic OTP, mật khẩu, khóa nhập sai, đăng nhập, và thu hồi phiên. Để xác nhận hệ thống hoạt động thực tế vẫn phải chạy với **PostgreSQL + SMTP thật**.
-
-## 6. Lưu ý trước khi triển khai công khai
-
-- Đặt `APP_ORIGIN=https://your-domain` và chạy HTTPS; backend tự đặt cookie `Secure` khi `APP_ORIGIN` dùng HTTPS. Nếu dùng reverse proxy HTTPS, đặt thêm `TRUST_HTTPS=1` nếu cần.
-- Bổ sung rate-limiter dùng Redis/DB ở gateway khi chạy nhiều worker; rate-limit IP hiện nằm trong RAM từng tiến trình, còn giới hạn OTP theo tài khoản nằm trong PostgreSQL.
-- Cấu hình TLS PostgreSQL phù hợp nhà cung cấp (`PGSSLMODE=require` khi cần, xác minh CA).
-- Có thể lập lịch xóa các `user_sessions`, `password_reset_tokens`, `email_verification_codes` quá hạn để tránh tích lũy dữ liệu.
-- Các tài khoản cũ trong `.local-data/users.json` **không được tự động nhập sang PostgreSQL**. Cần migration riêng nếu muốn giữ dữ liệu trước đó.
-
-
-## 7. Tích hợp AI Backend Pipeline (FastAPI + Reverse Proxy)
-
-Codebase đã được tích hợp đầy đủ 3 giai đoạn của pipeline AI (`backend/ai/pose_pipeline_plugin.py`) và reverse proxy tự động qua Node.js (`backend/ai-proxy.mjs`):
-
-1. **Cài đặt thư viện Python cho AI Backend:**
-
-```bash
+# Cài đặt các thư viện FastAPI, httpx, psycopg, pgvector, Pillow
 pip install -r backend/ai/requirements.txt
 ```
 
-2. **Cấu hình biến môi trường trong `.env`:**
+---
 
-```dotenv
-AI_BACKEND_URL=http://127.0.0.1:8001
-AI_HOST=127.0.0.1
-AI_PORT=8001
-ROUTER_URL=http://127.0.0.1:8000
-DB_DSN=postgresql://postgres:YOUR_DB_PASSWORD@localhost:5432/poseximi
-SYS1_MODEL=d1-omni-2b
-VLM_MODEL=qwen-3.5-9b-vision
-EMBED_MODEL=bge-m3
-RERANK_MODEL=bge-reranker-v2-m3
-POSE_TOP_K=6
-SIMILARITY_PASS_THRESHOLD=70.0
+## 6. Khởi chạy hệ thống
+
+Để hệ thống hoạt động đầy đủ, bạn cần chạy song song **2 tiến trình** (mở 2 cửa sổ Terminal tại thư mục `tdtt-project-main/`):
+
+### Terminal 1: Khởi chạy Python FastAPI AI Backend (Cổng `8001`)
+
+```bash
+# Đảm bảo đã kích hoạt .venv
+source .venv/bin/activate
+
+# Chạy qua npm script
+npm run start:ai
 ```
 
-3. **Khởi chạy song song AI Backend (Python) và Web/Auth Backend (Node.js):**
+*(Hoặc chạy trực tiếp bằng uvicorn: `uvicorn backend.ai.pose_pipeline_plugin:app --host 0.0.0.0 --port 8001`)*
 
-- Terminal 1 (Python FastAPI AI service):
-  ```bash
-  npm run start:ai
-  # hoặc: uvicorn backend.ai.pose_pipeline_plugin:app --host 127.0.0.1 --port 8001
-  ```
-- Terminal 2 (Node.js Server + Frontend + Auth + AI Proxy):
-  ```bash
-  npm start
-  ```
+Khi khởi động thành công, service sẽ tự động kết nối pool PostgreSQL và pre-warm 2 model `d1-omni-2b` cùng `qwen-3.5-9b-vision` trên Model Router.
 
-4. **Các API AI đã liên kết qua cùng domain (`/api/v1/*`):**
+### Terminal 2: Khởi chạy Node.js Web + Auth + AI Proxy (Cổng `5500`)
 
-| Method | Endpoint | Giai đoạn | Chức năng |
-| --- | --- | --- | --- |
-| POST | `/api/v1/pose-candidates` | Stage 1 | Kiểm tra chất lượng ảnh (System-1 `d1-omni-2b`), phân tích bối cảnh/chủ thể (VLM `qwen-3.5-9b-vision`), truy xuất & xếp hạng pose (`pgvector` + `bge-reranker-v2-m3`) |
-| POST | `/api/v1/preview` | Stage 2 | Sinh ảnh ghép thử nhân vật vào bối cảnh theo tư thế đã chọn |
-| POST | `/api/v1/similarity` | Stage 3 | Chấm điểm tương đồng (0–100%) giữa ảnh xem trước/mẫu và ảnh người dùng chụp thực tế |
-| GET | `/api/v1/health` | Health | Kiểm tra trạng thái dịch vụ AI và cấu hình model |
+```bash
+npm start
+```
+
+Mở trình duyệt và truy cập: **`http://localhost:5500`**
+
+---
+
+## 7. Kiểm tra Health Check & Chạy Test
+
+### 7.1. Kiểm tra kết nối giữa Node.js Proxy và Python AI
+
+```bash
+curl http://localhost:5500/api/v1/health
+```
+
+Kết quả trả về hợp lệ sẽ hiển thị trạng thái `ok` cùng danh sách model đang cấu hình (`d1-omni-2b`, `qwen-3.5-9b-vision`, `bge-m3`, `bge-reranker-v2-m3`).
+
+### 7.2. Chạy bộ kiểm thử tự động
+
+Dự án đi kèm các bộ test tích hợp (sử dụng Node built-in test runner):
+
+```bash
+# Kiểm thử tích hợp AI Proxy & luồng Stage 1 -> Stage 2 -> Stage 3
+npm run test:ai
+
+# Kiểm thử xác thực người dùng (Auth / OTP / Sessions)
+node tests/backend-auth.test.mjs
+
+# Kiểm thử render giao diện cơ bản
+node tests/render-smoke.mjs
+```
+
+---
+
+## 8. Luồng sử dụng 3 giai đoạn trên giao diện
+
+1. **Stage 1 — Phân tích & Gợi ý tư thế (`POST /api/v1/pose-candidates`)**:
+   - Người dùng tải lên **Ảnh bối cảnh (Background)** và **Ảnh mẫu/nhóm (Subject)** tại bước tạo phiên chụp.
+   - Hệ thống kiểm tra chất lượng ảnh bằng `d1-omni-2b`, phân tích không gian bằng `qwen-3.5-9b-vision`, tìm kiếm vector trong `pgvector` và xếp hạng lại bằng `bge-reranker-v2-m3`.
+2. **Stage 2 — Ghép ảnh xem trước (`POST /api/v1/preview`)**:
+   - Người dùng chọn một tư thế gợi ý và bấm **Thử xem trước với ảnh của tôi**.
+   - Hệ thống tạo ảnh ghép composite giữ nguyên bối cảnh + trang phục/khuôn mặt người dùng theo dáng đã chọn, đồng thời hiển thị ảnh tham chiếu thu nhỏ trên màn hình Camera.
+3. **Stage 3 — Chấm điểm tương đồng sau khi chụp (`POST /api/v1/similarity`)**:
+   - Sau khi bấm chụp ảnh trên giao diện Camera, hệ thống đối chiếu ảnh thực tế với ảnh mẫu/ảnh ghép AI và trả về điểm tổng hợp ($0\text{--}100\%$) cùng 4 chỉ số chi tiết (tư thế & tay chân, góc máy & bố cục, bối cảnh & ánh sáng, tổng thể).
+
+---
+
+## 9. Xử lý sự cố thường gặp (Troubleshooting)
+
+| Hiện tượng / Mã lỗi | Nguyên nhân | Cách khắc phục |
+| :--- | :--- | :--- |
+| **`502 Bad Gateway`** khi gọi `/api/v1/*` | Server Python FastAPI (`:8001`) chưa chạy hoặc sai biến `AI_BACKEND_URL`. | Kiểm tra Terminal 1 xem `uvicorn` đã chạy trên cổng `8001` chưa và đối chiếu `AI_BACKEND_URL` trong `.env`. |
+| **`422 Input images failed System-1 quality gate`** | Ảnh tải lên quá mờ, tối, bị hỏng hoặc model `d1-omni-2b` trên Router chưa sẵn sàng. | Thử lại với ảnh rõ nét, đủ sáng hơn; kiểm tra log của Model Router (`:8000`). |
+| **`404 No matching pose templates found in database`** | Bảng `pose_templates` chưa có dữ liệu hoặc cột `valid` không có bản ghi `TRUE`. | Nạp dữ liệu vào bảng `pose_templates` và kiểm tra cột `valid = TRUE`, `count` từ $1$ đến $4$. |
+| Lỗi **`type "vector" does not exist`** | PostgreSQL chưa kích hoạt extension `pgvector`. | Chạy lệnh SQL `CREATE EXTENSION IF NOT EXISTS vector;` trong database `poseximi`. |
+| Giao diện tự động dùng **Pose mẫu cục bộ** thay vì AI | Dịch vụ AI Backend (`:8001`) hoặc Model Router (`:8000`) đang offline. | Bật cả 2 dịch vụ backend; frontend có cơ chế tự động fallback để không làm gián đoạn trải nghiệm người dùng. |
