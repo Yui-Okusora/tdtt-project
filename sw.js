@@ -1,5 +1,5 @@
 /* PoseXimi PWA v12: Korean Photobooth × Editorial Studio design refresh; API and uploaded photos are never cached. */
-const VERSION = "poseximi-v21-postgres-email-auth-20261117";
+const VERSION = "poseximi-v21-postgres-email-auth-20261117-assets-update";
 const APP_FILES = [
   "./",
   "./index.html",
@@ -89,6 +89,19 @@ const APP_FILES = [
   "./assets/icon-512.png",
   "./assets/icon-maskable-512.png",
   "./assets/apple-touch-icon.png",
+,
+  "./assets/guide/cool-1.webp",
+  "./assets/guide/cool-2.webp",
+  "./assets/guide/cool-3.webp",
+  "./assets/guide/cool-4.webp",
+  "./assets/guide/funny-1.webp",
+  "./assets/guide/funny-2.webp",
+  "./assets/guide/funny-3.webp",
+  "./assets/guide/funny-4.webp",
+  "./assets/guide/sporty-1.webp",
+  "./assets/guide/sporty-2.webp",
+  "./assets/guide/sporty-3.webp",
+  "./assets/guide/sporty-4.webp"
 ];
 const paths = new Set(
   APP_FILES.map((file) => new URL(file, self.registration.scope).pathname),

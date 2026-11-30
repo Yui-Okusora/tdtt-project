@@ -40,7 +40,7 @@ function styleStep() {
        name,
        caption,
      ]) => `<button type="button" class="px-visual-style ${state.style === name ? "is-selected" : ""}" data-action="set-style" data-style="${name}" aria-pressed="${state.style === name}" aria-label="Chọn phong cách ${name}">
- <img src="assets/guide/${name.toLowerCase()}-${state.people}.webp" alt="Ví dụ tạo dáng ${name} cho ${state.people} người" loading="lazy"/>
+ <img src="${guidePhoto(name, state.people)}" alt="Ví dụ tạo dáng ${name} cho ${state.people} người" loading="lazy"/>
  <span class="px-style-caption"><strong>${name}</strong><small>${caption}</small>${state.style === name ? iconMarkup("checkbox") : ""}</span></button>`,
    )
    .join("")}</div>
