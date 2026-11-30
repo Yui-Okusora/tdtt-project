@@ -21,7 +21,8 @@ export const state = {
   poseId: null,
   suggestions: [],
   // Live AI Pipeline state (Stage 1 -> Stage 2 -> Stage 3)
-  aiValidation: null,
+  aiValidation: { background: null, group: null },
+  isUploading: { background: false, group: false },
   aiValidationError: null,
   aiAnalysis: null,
   aiCandidates: [],

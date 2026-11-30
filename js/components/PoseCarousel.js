@@ -35,7 +35,7 @@ export function PoseCarousel() {
  <div class="px-pose-track" id="poseCarouselTrack" tabindex="0" aria-label="Danh sách mẫu pose, có thể cuộn ngang">${shown
    .map(
      (pose, i) => `<article class="px-carousel-card ${i === state.poseIndex ? "is-featured" : ""}" data-pose-index="${i}">
-  <button type="button" class="px-pose-photo" data-action="open-pose-detail" data-id="${safe(pose.id)}" aria-label="Mở xem lớn mẫu ${safe(pose.title)}">${renderPoseMedia(pose, i)}${typeof pose.relevanceScore === "number" ? `<span class="px-pose-match-badge">Khớp ${Math.round(Math.max(0, Math.min(1, pose.relevanceScore)) * 100)}%</span>` : ""}</button>
+  <button type="button" class="px-pose-photo" data-action="open-pose-detail" data-id="${safe(pose.id)}" aria-label="Mở xem lớn mẫu ${safe(pose.title)}">${renderPoseMedia(pose, i)}</button>
   <div class="px-pose-footer"><span>POSE ${String(i + 1).padStart(2, "0")}</span><button type="button" class="px-outline-button" data-action="open-pose-detail" data-id="${safe(pose.id)}">Xem tư thế ${iconMarkup("arrow-badge-right")}</button></div></article>`,
    )
    .join("")}</div>

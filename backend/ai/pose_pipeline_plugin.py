@@ -84,6 +84,12 @@ _background_tasks: set[asyncio.Task] = set()
 # ==============================================================================
 
 
+
+class ImageValidationResponse(BaseModel):
+    valid: bool
+    usability_score: float
+    issues: list[str]
+
 class PoseCandidateOut(BaseModel):
     filename: str
     relevance_score: float | None = None
@@ -739,15 +745,13 @@ async def run_stage1_candidates(
     effective_style = (target_style or "").strip() or None
 
     t0 = time.perf_counter()
-    sys1_bg_b64, sys1_subj_b64, vlm_bg_b64, vlm_subj_b64 = await asyncio.to_thread(
-        _prepare_stage1_images, bg_bytes, subj_bytes
+    vlm_bg_b64, vlm_subj_b64 = await asyncio.to_thread(
+        _prepare_vlm_images, bg_bytes, subj_bytes
     )
     preprocess_sec = round(time.perf_counter() - t0, 3)
 
-    # Step 1: System-1 Validation (d1-omni-2b)
-    t0 = time.perf_counter()
-    validation = await validate_inputs(client, sys1_bg_b64, sys1_subj_b64)
-    validation_sec = round(time.perf_counter() - t0, 3)
+    validation = {"skipped": True, "message": "Done asynchronously during upload"}
+    validation_sec = 0.0
 
     # Step 2: Scene & Subject VLM Analysis (qwen-3.5-9b-vision)
     t0 = time.perf_counter()
@@ -1031,6 +1035,95 @@ async def evaluate_capture_similarity(
 # ==============================================================================
 
 pose_router = APIRouter(tags=["Pose Guided Composite"])
+
+@pose_router.post("/validate-upload", response_model=ImageValidationResponse)
+async def validate_upload_endpoint(
+    image: UploadFile = File(...),
+    kind: str = Form(...)
+):
+    """Stage 0: Pre-check individual uploaded image (background or subject) using System-1."""
+    img_bytes = await image.read()
+    client = get_http_client()
+    
+    def _resize():
+        return base64.b64encode(normalize_to_jpeg_bytes(img_bytes, quality=85, max_edge=384)).decode()
+    
+    img_b64 = await asyncio.to_thread(_resize)
+
+    if kind == "background":
+        questions = {
+            "valid": {
+                "type": "choice",
+                "instructions": "Is this a valid, uncorrupted photograph?",
+                "criteria": {"yes": "Valid, uncorrupted photograph", "no": "Corrupted, blank, or invalid image"}
+            },
+            "usability": {
+                "type": "score",
+                "instructions": "Rate how usable this image is as a background scene for placing a person.",
+                "criteria": [
+                    "Unusable, corrupted, or no space",
+                    "Cluttered, very poor lighting, or cramped",
+                    "Usable background with clear floor or surface space",
+                    "Clean scene with ideal lighting and ample placement space"
+                ]
+            },
+            "has_people": {
+                "type": "choice",
+                "instructions": "Are there any people visible in this scene?",
+                "criteria": {"yes": "People are present in the image", "no": "No people, empty scene"}
+            }
+        }
+    else:
+        questions = {
+            "valid": {
+                "type": "choice",
+                "instructions": "Is this a valid, uncorrupted photograph?",
+                "criteria": {"yes": "Valid, uncorrupted photograph", "no": "Corrupted, blank, or invalid image"}
+            },
+            "usability": {
+                "type": "score",
+                "instructions": "Rate how clear and usable this image is as a subject reference.",
+                "criteria": [
+                    "No visible person or corrupted image",
+                    "Severely occluded, cropped, or blurry",
+                    "Clear person with minor issues",
+                    "Sharp, unobstructed full-body or half-body view"
+                ]
+            }
+        }
+
+    payload = {
+        "model": config.sys1_model,
+        "state": [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
+        ],
+        "questions": questions
+    }
+    
+    res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=60.0)
+    _raise_with_detail(res, "systemone_validate")
+    answers = res.json().get("answers", {})
+
+    valid = answers.get("valid", {}).get("choice") == "yes"
+    score = answers.get("usability", {}).get("score", 2.0)
+    issues = []
+
+    if not valid:
+        issues.append("Ảnh bị lỗi định dạng hoặc không thể phân tích.")
+    elif score < 1.0:
+        if kind == "background":
+            issues.append("Không gian chật, tối hoặc lộn xộn, không đủ chỗ trống để ghép người.")
+        else:
+            issues.append("Không thấy rõ người hoặc chủ thể bị che khuất/mất gốc quá nhiều.")
+            
+    if kind == "background" and answers.get("has_people", {}).get("choice") == "yes":
+        issues.append("Ảnh nền đang có người bên trong. Yêu cầu chụp bối cảnh hoàn toàn trống.")
+        valid = False
+
+    is_pass = valid and score >= 1.0 and (kind != "background" or answers.get("has_people", {}).get("choice") == "no")
+    
+    return ImageValidationResponse(valid=is_pass, usability_score=score, issues=issues)
+
 
 
 @pose_router.post("/pose-candidates", response_model=Stage1CandidatesResponse)

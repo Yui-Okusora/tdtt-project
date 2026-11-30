@@ -45,6 +45,7 @@ import {
   fetchPoseCandidates,
   previewPose,
   evaluateCaptureSimilarity,
+  validateSingleImage,
 } from "./services/ai.js";
 import {
   loginAccount,
@@ -370,7 +371,8 @@ function resetRecommendations() {
   state.poseIndex = 0;
   state.recommendationsReady = false;
   state.suggestions = [];
-  state.aiValidation = null;
+  state.aiValidation = { background: null, group: null };
+  state.isUploading = { background: false, group: false };
   state.aiValidationError = null;
   state.aiAnalysis = null;
   state.aiCandidates = [];
@@ -409,6 +411,7 @@ async function processFile(file) {
       state.inputDemoScenario !== "technical"
         ? await decodeDemoImage(file)
         : await decodeFile(file);
+    
     if (target === "background") {
       state.backgroundPhoto = result.dataUrl;
       state.inputFileValidated.background =
@@ -429,6 +432,19 @@ async function processFile(file) {
       runCaptureSimilarity();
     } else return;
     render();
+
+    if ((target === "background" || target === "group") && state.inputDemoScenario === "technical") {
+      state.isUploading[target] = true;
+      render();
+      try {
+        state.aiValidation[target] = await validateSingleImage({ image: result.dataUrl, kind: target });
+      } catch (err) {
+        state.aiValidation[target] = { valid: false, issues: [err.message] };
+      }
+      state.isUploading[target] = false;
+      render();
+    }
+
     toast(
       target === "background" || target === "group"
         ? state.inputDemoScenario === "technical"
@@ -460,6 +476,7 @@ function takeInputPhoto() {
   try {
     const kind = state.inputCameraKind,
       image = captureInput();
+    
     if (kind === "background") {
       state.backgroundPhoto = image.dataUrl;
       state.inputFileValidated.background = true;
@@ -472,6 +489,19 @@ function takeInputPhoto() {
     resetRecommendations();
     render();
     toast("Đã chụp ảnh đầu vào.");
+
+    if (state.inputDemoScenario === "technical") {
+      state.isUploading[kind] = true;
+      render();
+      try {
+        state.aiValidation[kind] = await validateSingleImage({ image: image.dataUrl, kind });
+      } catch (err) {
+        state.aiValidation[kind] = { valid: false, issues: [err.message] };
+      }
+      state.isUploading[kind] = false;
+      render();
+    }
+
   } catch (error) {
     toast(error.message);
   }
@@ -540,7 +570,7 @@ async function requestSuggestions() {
       topK: 6,
       includePoseImages: true,
     });
-    state.aiValidation = res.validation || null;
+    
     state.aiAnalysis = res.analysis || null;
     const rawCandidates = Array.isArray(res.candidate_poses)
       ? res.candidate_poses
@@ -562,15 +592,7 @@ async function requestSuggestions() {
       toast(`AI đã tìm thấy ${state.aiCandidates.length} mẫu pose phù hợp nhất!`);
     }
   } catch (error) {
-    if (error.status === 422) {
-      // System-1 quality gate rejected the images: return to Step 3 with detailed AI feedback
-      state.aiValidationError = error.detail || { message: error.message };
-      state.recommendationsReady = false;
-      state.page = "home";
-      state.wizardStep = 3;
-      toast("Ảnh đầu vào chưa đạt kiểm tra AI. Hãy xem hướng dẫn sửa bên dưới.");
-      return;
-    }
+    
     console.warn("Stage 1 AI pose candidates unavailable, using local presets:", error);
     state.aiCandidates = [];
     state.suggestions = [];

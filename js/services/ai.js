@@ -8,6 +8,7 @@
 export const API_CONFIG = {
   baseUrl: (typeof window !== "undefined" && window.POSEXIMI_AI_BASE_URL) || "",
   candidatesEndpoint: "/api/v1/pose-candidates",
+  validateEndpoint: "/api/v1/validate-upload",
   previewEndpoint: "/api/v1/preview",
   similarityEndpoint: "/api/v1/similarity",
   healthEndpoint: "/api/v1/health",
@@ -258,4 +259,19 @@ export async function checkAiHealth() {
   } catch {
     return null;
   }
+}
+
+/**
+ * Stage 0: Validate individual uploaded image.
+ */
+export async function validateSingleImage({ image, kind, signal }) {
+  const blob = await imageSourceToBlob(image);
+  const form = new FormData();
+  form.append("image", blob, "upload.jpg");
+  form.append("kind", kind);
+
+  return await postFormData(API_CONFIG.validateEndpoint, form, {
+    signal,
+    timeoutMs: 60_000,
+  });
 }
