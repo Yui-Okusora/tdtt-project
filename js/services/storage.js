@@ -1,84 +1,74 @@
-/** IndexedDB offline albums; localStorage only when IndexedDB unavailable. */
-const DATABASE = "poseframe-local-gallery",
-  STORE = "albums",
-  BACKUP = "poseframe-fallback-albums";
-function openDB() {
-  return new Promise((ok, bad) => {
-    if (!window.indexedDB) return bad(new Error("IndexedDB unavailable"));
-    const req = indexedDB.open(DATABASE, 1);
-    req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(STORE))
-        req.result.createObjectStore(STORE, { keyPath: "id" });
+/**
+ * Offline gallery cache, isolated by authenticated account ID / guest session.
+ * Important: browser-side storage is NOT a server-side security boundary.
+ * Private multi-device galleries require authenticated storage APIs on the server.
+ * Legacy unscoped albums are intentionally NOT exposed to another signed-in user.
+ */
+const STORE = "albums";
+const safeScope = (owner) => String(owner || "guest").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100) || "guest";
+const dbName = (owner) => `poseximi-albums-v16-${safeScope(owner)}`;
+const backupName = (owner) => `poseximi-fallback-v16-${safeScope(owner)}`;
+const tombstoneName = (owner) => `poseximi-deleted-v16-${safeScope(owner)}`;
+
+function openDB(owner) {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") return reject(new Error("IndexedDB unavailable"));
+    const request = indexedDB.open(dbName(owner), 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STORE))
+        request.result.createObjectStore(STORE, { keyPath: "id" });
     };
-    req.onsuccess = () => ok(req.result);
-    req.onerror = () => bad(req.error);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   });
 }
-async function transaction(mode, value) {
-  const db = await openDB();
+async function dbTransaction(owner, mode, value) {
+  const db = await openDB(owner);
   try {
-    return await new Promise((ok, bad) => {
-      const tx = db.transaction(
-        STORE,
-        mode === "read" ? "readonly" : "readwrite",
-      );
-      const store = tx.objectStore(STORE),
-        req =
-          mode === "read"
-            ? store.getAll()
-            : mode === "put"
-              ? store.put(value)
-              : store.delete(value);
-      req.onsuccess = () => ok(req.result);
-      req.onerror = () => bad(req.error);
-      tx.onerror = () => bad(tx.error);
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, mode === "read" ? "readonly" : "readwrite");
+      const store = tx.objectStore(STORE);
+      const request = mode === "read" ? store.getAll()
+        : mode === "put" ? store.put(value) : store.delete(value);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
     });
-  } finally {
-    db.close();
-  }
+  } finally { db.close(); }
 }
-function backupRead() {
-  try {
-    return JSON.parse(localStorage.getItem(BACKUP) || "[]");
-  } catch {
-    return [];
-  }
+function readLocal(name, fallback = []) {
+  try { const v = JSON.parse(localStorage.getItem(name) || "null"); return Array.isArray(v) ? v : fallback; }
+  catch { return fallback; }
 }
-export async function readAlbums() {
-  // Merge both stores: a fallback write must not disappear when IndexedDB becomes readable again.
+function writeLocal(name, value) { localStorage.setItem(name, JSON.stringify(value)); }
+
+export async function readAlbums(owner = "guest") {
   let dbAlbums = [];
-  try {
-    dbAlbums = await transaction("read");
-  } catch {
-    /* Local fallback remains available. */
-  }
-  const all = new Map(backupRead().map((album) => [album.id, album]));
+  try { dbAlbums = await dbTransaction(owner, "read"); }
+  catch { /* fallback cache is still accessible */ }
+  const all = new Map(readLocal(backupName(owner)).map((album) => [album.id, album]));
   dbAlbums.forEach((album) => all.set(album.id, album));
-  return [...all.values()].sort((a, b) => b.createdAt - a.createdAt);
+  const deleted = new Set(readLocal(tombstoneName(owner)));
+  return [...all.values()].filter((album) => !deleted.has(album.id))
+    .sort((a, b) => b.createdAt - a.createdAt);
 }
-export async function storeAlbum(album) {
-  try {
-    await transaction("put", album);
-  } catch {
-    const list = backupRead();
-    list.push(album);
-    localStorage.setItem(BACKUP, JSON.stringify(list));
+export async function storeAlbum(album, owner = "guest") {
+  if (!album?.id) throw new Error("Album ID is required");
+  try { await dbTransaction(owner, "put", album); }
+  catch {
+    const all = new Map(readLocal(backupName(owner)).map((item) => [item.id, item]));
+    all.set(album.id, album);
+    writeLocal(backupName(owner), [...all.values()]);
   }
+  writeLocal(tombstoneName(owner), readLocal(tombstoneName(owner)).filter((id) => id !== album.id));
 }
-export async function deleteAlbum(id) {
-  let dbError;
-  try {
-    await transaction("delete", id);
-  } catch (error) {
-    dbError = error;
-  }
-  try {
-    localStorage.setItem(
-      BACKUP,
-      JSON.stringify(backupRead().filter((a) => a.id !== id)),
-    );
-  } catch (error) {
-    if (dbError) throw error;
-  }
-  // An unavailable IndexedDB is acceptable if the backup entry has been removed.
+export async function deleteAlbum(id, owner = "guest") {
+  // Tombstone hides an album even when an IndexedDB deletion fails mid-transaction.
+  const dead = new Set(readLocal(tombstoneName(owner)));
+  dead.add(id);
+  writeLocal(tombstoneName(owner), [...dead]);
+  writeLocal(backupName(owner), readLocal(backupName(owner)).filter((a) => a.id !== id));
+  try { await dbTransaction(owner, "delete", id); }
+  catch { /* keep tombstone until DB access returns */ }
 }

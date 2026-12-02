@@ -11,7 +11,8 @@ const SECRET = "this-is-a-long-secret-used-only-for-node-tests-2026";
 const rows = (items = []) => ({ rows: items });
 
 class MemoryPool {
-  constructor() {
+  constructor(clock) {
+    this.clock = clock;
     this.users = [];
     this.sessions = [];
     this.email_verification_codes = [];
@@ -102,7 +103,7 @@ class MemoryPool {
       return rows();
     }
     if (statement.startsWith("SELECT u.user_id, u.email, u.username, u.is_verified FROM user_sessions")) {
-      const session = this.sessions.find((s) => s.refresh_token_hash === p[0] && s.expires_at > new Date());
+      const session = this.sessions.find((s) => s.refresh_token_hash === p[0] && s.expires_at > this.clock.value);
       return rows(this.users.filter((u) => u.user_id === session?.user_id && u.is_verified));
     }
     throw new Error(`Unmocked SQL: ${statement}`);
@@ -110,7 +111,7 @@ class MemoryPool {
 }
 
 async function fixture(clock = { value: new Date("2026-11-17T00:00:00.000Z") }) {
-  const pool = new MemoryPool();
+  const pool = new MemoryPool(clock);
   const messages = [];
   const handler = createAuthHandler({
     pool,
@@ -121,9 +122,9 @@ async function fixture(clock = { value: new Date("2026-11-17T00:00:00.000Z") }) 
   const server = http.createServer((req, res) => handler(req, res, req.url));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
-  const call = async (action, data, cookie) => {
+  const call = async (action, data, cookie, methodOverride) => {
     const response = await fetch(`${url}/api/auth/${action}`, {
-      method: data === undefined ? "GET" : "POST",
+      method: methodOverride || (data === undefined ? "GET" : "POST"),
       headers: { ...(data !== undefined ? { "Content-Type": "application/json" } : {}), ...(cookie ? { Cookie: cookie } : {}) },
       body: data === undefined ? undefined : JSON.stringify(data),
     });
@@ -189,4 +190,15 @@ test("codes expire and are locked after five bad attempts", async (t) => {
   f.clock.value = new Date(f.clock.value.getTime() + 11 * 60_000);
   assert.equal((await f.call("verify-email", { email: account.email, code: emailedCode(f.messages) })).status, 400);
   assert.equal((await f.call("forgot-password", { email: "missing@example.com" })).status, 200);
+});
+
+
+test("HTTP contract: no credentials via GET and cross-site POST blocked", async (t) => {
+  const f = await fixture(); t.after(f.close);
+  assert.equal((await f.call("login", undefined)).status, 405);
+  assert.equal((await f.call("register", undefined)).status, 405);
+  assert.equal((await f.call("reset-password", undefined)).status, 405);
+  assert.equal((await f.call("logout", undefined)).status, 405);
+  assert.equal((await f.call("me", undefined)).status, 401);
+  assert.equal((await f.call("unknown-route", { password: "Secret123" })).status, 404);
 });

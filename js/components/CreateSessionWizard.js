@@ -40,7 +40,7 @@ function styleStep() {
        name,
        caption,
      ]) => `<button type="button" class="px-visual-style ${state.style === name ? "is-selected" : ""}" data-action="set-style" data-style="${name}" aria-pressed="${state.style === name}" aria-label="Chọn phong cách ${name}">
- <img src="assets/guide/${name.toLowerCase()}-${state.people}.webp" alt="Ví dụ tạo dáng ${name} cho ${state.people} người" loading="lazy"/>
+ <img src="${guidePhoto(name, state.people)}" alt="Ví dụ tạo dáng ${name} cho ${state.people} người" loading="lazy"/>
  <span class="px-style-caption"><strong>${name}</strong><small>${caption}</small>${state.style === name ? iconMarkup("checkbox") : ""}</span></button>`,
    )
    .join("")}</div>
@@ -57,12 +57,14 @@ function uploadTile(kind, label, hint, img) {
     state.inputFileValidated[kind],
   );
   const display = result.status !== "empty";
-  const icon = ["valid", "technical"].includes(result.status)
-    ? "checkbox"
+  const icon = result.status === "loading"
+    ? "sparkles"
+    : ["valid", "technical"].includes(result.status)
+      ? "checkbox"
     : ["invalid", "unchecked"].includes(result.status)
       ? "camera-off"
       : "cloud-upload";
-  return `<section class="px-upload-tile px-demo-tile px-demo-${result.status}" aria-label="${safe(label)}">
+  return `<section class="px-upload-tile px-demo-tile px-demo-${result.status} ${state.isUploading[kind] ? "is-loading" : ""}" aria-label="${safe(label)}">
     <div class="px-upload-art px-demo-photo-art">
       ${img ? `<img src="${img}" alt="Ảnh vừa tải lên: ${safe(label)}"/>` : `${iconMarkup("cloud-upload")}<span>JPG · PNG · WebP · ảnh thiết bị hỗ trợ</span>`}
       ${display ? `<span class="px-demo-image-tag px-demo-image-tag-${result.status}">${iconMarkup(icon)} ${safe(result.title)}</span>` : ""}
@@ -79,6 +81,7 @@ function uploadTile(kind, label, hint, img) {
     </div>
   </section>`;
 }
+
 
 function uploadStep() {
   const ready = inputsReady();
@@ -119,8 +122,9 @@ function uploadStep() {
       <div class="px-upload-grid">${uploadTile("background", "Ảnh background", "Ảnh phông nền, không có người", state.backgroundPhoto)}
         ${uploadTile("group", "Ảnh của nhóm", `Ảnh toàn thân đủ ${state.people} người`, state.groupPhoto)}</div>
       <div class="px-demo-summary ${ready ? "is-valid" : ""}" role="status" aria-live="polite">${iconMarkup(ready ? "checkbox" : "sparkles")}<span>${safe(message)}</span></div>
+      
       <div class="px-upload-note"><span>${state.inputDemoScenario === "technical" ? "Chế độ thường: JPG/PNG/WebP/AVIF, tối đa 10 MB, cạnh ngắn tối thiểu 480px. Nội dung ảnh chưa được AI xác thực." : ""}</span></div>
-      <div class="px-stage-footer">${TextButton({ label: "Quay lại", action: "wizard-back" })}${PrimaryButton({ label: "Gợi ý tư thế", action: "request-suggestions", icon: "sparkles", disabled: !ready })}</div>
+      <div class="px-stage-footer">${TextButton({ label: "Quay lại", action: "wizard-back" })}${PrimaryButton({ label: state.analyzing ? "AI đang phân tích…" : "Gợi ý tư thế", action: "request-suggestions", icon: "sparkles", disabled: !ready || state.analyzing || state.isUploading.background || state.isUploading.group })}</div>
     `,
   });
 }

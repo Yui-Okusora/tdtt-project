@@ -3,6 +3,7 @@ import {
   hashPassword, verifyPassword, newCode, codeHash, sameHash,
   newSessionToken, hashSessionToken,
 } from "./security.mjs";
+import { sameOrigin } from "./request-guards.mjs";
 
 const COOKIE = "poseximi_session";
 const SESSION_AGE = 7 * 86400;
@@ -147,14 +148,7 @@ async function consumeCode(db, userId, table, column, purpose, inputCode, secret
 }
 
 function originAllowed(req) {
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  try {
-    const expected = process.env.APP_ORIGIN
-      ? new URL(process.env.APP_ORIGIN).origin
-      : new URL(`http://${req.headers.host}`).origin;
-    return new URL(origin).origin === expected;
-  } catch { return false; }
+  return sameOrigin(req);
 }
 
 export function createAuthHandler({ pool, mail, secret, now = () => new Date() }) {
@@ -186,6 +180,9 @@ export function createAuthHandler({ pool, mail, secret, now = () => new Date() }
       if (!result.rows.length) throw new ApiError(401, "Phiên đăng nhập đã hết hạn.");
       return response(res, 200, { user: publicUser(result.rows[0]) });
     }
+    // All credential-changing endpoints are POST-only, even when a query is supplied.
+    const postActions = new Set(["register", "verify-email", "resend-verification", "forgot-password", "reset-password", "login", "logout"]);
+    if (!postActions.has(action)) throw new ApiError(404, "API không tồn tại.");
     if (req.method !== "POST") throw new ApiError(405, "Phương thức không được hỗ trợ.");
     if (!originAllowed(req)) throw new ApiError(403, "Origin không hợp lệ.");
     if (!/application\/json/i.test(req.headers["content-type"] || ""))

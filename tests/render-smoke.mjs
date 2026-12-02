@@ -21,8 +21,8 @@ test(
 );
 state.wizardStep = 2;
 test(
-  "wizard: 3 visual styles",
-  (CreateSessionWizard().match(/data-action="set-style"/g) || []).length === 3,
+  "wizard: 6 visual styles",
+  (CreateSessionWizard().match(/data-action="set-style"/g) || []).length === 6,
 );
 state.wizardStep = 3;
 test(
