@@ -66,7 +66,8 @@ export function CameraScreen() {
         photo ?
           `<button type="button" class="px-camera-secondary" data-action="retake-camera">Chụp lại</button><button type="button" class="px-camera-approve" data-action="go-results">Xem kết quả ${iconMarkup("arrow-badge-right")}</button>`
         : `
-       ${live ? `<button type="button" class="px-shutter px-shutter-tabler" data-action="capture-photo" aria-label="Chụp ảnh" title="Chụp ảnh">${iconMarkup("camera")}</span></button>` : `<button type="button" class="px-camera-start" data-action="open-camera" ${camera.requesting ? "disabled" : ""}>${iconMarkup("camera")}${camera.requesting ? "Đang mở…" : "Mở camera"}</button>`}
+       <button type="button" class="px-camera-aux" data-action="open-file" aria-label="Tải ảnh đã chụp lên" title="Tải ảnh">${iconMarkup("cloud-upload")}</button>
+       ${live ? `<button type="button" class="px-shutter px-shutter-tabler" data-action="capture-photo" aria-label="Chụp ảnh" title="Chụp ảnh">${iconMarkup("camera")}</button>` : `<button type="button" class="px-camera-start" data-action="open-camera" ${camera.requesting ? "disabled" : ""}>${iconMarkup("camera")}${camera.requesting ? "Đang mở…" : "Mở camera"}</button>`}
        <button type="button" class="px-camera-aux" data-action="flip-camera" aria-label="Đổi camera trước/sau" ${live ? "" : "disabled"}>${iconMarkup("camera")}</button>`
       }
      </footer>

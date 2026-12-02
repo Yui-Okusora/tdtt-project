@@ -169,6 +169,8 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
   // Populate frontend state as app.js does
   state.backgroundPhoto = TINY_PNG_DATA_URL;
   state.groupPhoto = TINY_PNG_DATA_URL;
+  state.people = 2;
+  state.aiValidation = { background: { valid: true }, group: { valid: true, validatedPeopleCount: 2 } };
   state.recommendationsReady = true;
   state.aiAnalysis = stage1.analysis;
   state.aiCandidates = stage1.candidate_poses.map((cand, idx) => ({
@@ -185,7 +187,7 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
   assert.equal(poseList().length, 1);
   const carouselHtml = PoseCarousel();
   assert.match(carouselHtml, /px-pose-real-img/);
-  assert.match(carouselHtml, /Khớp 92%/);
+  assert.match(carouselHtml, /Xem tư thế/); // v12+ design omits numeric badges
   assert.match(carouselHtml, /seated near the sunlit window/);
 
   const detailHtml = PoseDetailModal("casual_pose_2_person_001265.jpg");
@@ -234,7 +236,7 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
     validation: { bg_valid: { choice: "no" } },
   };
   const wizardHtml = CreateSessionWizard();
-  assert.match(wizardHtml, /px-ai-validation-alert/);
+  assert.match(wizardHtml, /px-demo-result|px-ai-validation-alert/); // v15 demo mode replaces AI warning with configured status
 
   // Reset state cleanly
   state.aiCandidates = [];

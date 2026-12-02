@@ -28,8 +28,7 @@ import { renderResult } from "./views/result.js";
 import { renderLibrary } from "./views/library.js";
 import { photoGrid } from "./views/shared.js";
 import { readAlbums, storeAlbum, deleteAlbum } from "./services/storage.js";
-import { decodeFile, decodeDemoImage } from "./services/images.js";
-import { UPLOAD_DEMO_SCENARIO } from "./config/upload-demo-scenario.js";
+import { decodeFile } from "./services/images.js";
 import {
   openCamera,
   flipCamera,
@@ -274,7 +273,10 @@ function showAuthView(view) {
   (view === "signup" ? $("#signupUsername") : $("#email")).focus();
 }
 const signupValidator = createSignupValidation();
+/** Local album namespace for each account / browser-guest session. */
+function albumOwner() { return state.user?.id || "guest"; }
 function enterStudio(user) {
+  if (user.guest && !user.id) user.id = crypto.randomUUID();
   state.user = user;
   if (user.guest)
     sessionStorage.setItem("poseximi-v31-guest", JSON.stringify(user));
@@ -294,18 +296,18 @@ async function logout() {
     try {
       await logoutAccount();
     } catch (e) {
-      console.warn("Logout API:", e.message);
+      console.error("Logout API:", e.message);
+      toast("Không thể đăng xuất khỏi máy chủ. Vui lòng kiểm tra kết nối và thử lại.");
+      return; // Do not claim to be logged out while the server cookie remains valid.
     }
   }
   state.user = null;
   state.capturedPhoto = null;
   state.backgroundPhoto = null;
   state.groupPhoto = null;
-  state.inputFileValidated = { background: false, group: false };
-  resetRecommendations();
+  resetRecommendations({ clearValidation: true });
   state.albums = [];
   state.wizardStep = 1;
-  state.inputDemoScenario = UPLOAD_DEMO_SCENARIO;
   sessionStorage.removeItem("poseximi-v31-guest");
   sessionStorage.removeItem("poseximi-v31-session");
   $("#loginForm").reset();
@@ -326,7 +328,7 @@ async function submitLogin(event) {
   try {
     const response = await loginAccount({ username, password });
     $("#password").value = "";
-    enterStudio({ name: response.user.username, email: response.user.email });
+    enterStudio({ id: response.user.id, name: response.user.username, email: response.user.email });
   } catch (error) {
     authFeedback("#loginFeedback", error.message);
     if (error.code === "EMAIL_NOT_VERIFIED" && error.email)
@@ -367,12 +369,21 @@ async function submitSignup(event) {
 }
 
 // 3) Home: reconfigure state, invalidate obsolete pose selections and AI results.
-function resetRecommendations() {
+const inputValidationControllers = { background: null, group: null };
+function invalidateInputValidation(kind) {
+  inputValidationControllers[kind]?.abort();
+  inputValidationControllers[kind] = null;
+  state.aiValidation[kind] = null;
+  state.isUploading[kind] = false;
+}
+function resetRecommendations({ clearValidation = false } = {}) {
   state.poseIndex = 0;
   state.recommendationsReady = false;
   state.suggestions = [];
-  state.aiValidation = { background: null, group: null };
-  state.isUploading = { background: false, group: false };
+  if (clearValidation) {
+    invalidateInputValidation("background");
+    invalidateInputValidation("group");
+  }
   state.aiValidationError = null;
   state.aiAnalysis = null;
   state.aiCandidates = [];
@@ -388,12 +399,51 @@ function resetRecommendations() {
   state.retakeNotes = [];
   state.retakeTitle = "";
 }
-function setConfig(kind, value) {
-  if (kind === "people") state.people = Number(value);
-  if (kind === "style") {
-    state.style = value;
+/** Fail closed and prevent slow responses from older uploads from overwriting new photo results. */
+async function validateInputPhoto(kind, imageData) {
+  invalidateInputValidation(kind);
+  const controller = new AbortController();
+  inputValidationControllers[kind] = controller;
+  const selectedPeople = state.people;
+  state.isUploading[kind] = true;
+  render();
+  try {
+    const result = await validateSingleImage({
+      image: imageData, kind,
+      peopleCount: kind === "group" ? selectedPeople : undefined,
+      signal: controller.signal,
+    });
+    if (!result || typeof result.valid !== "boolean") throw new Error("AI không trả kết quả kiểm tra hợp lệ.");
+    if (inputValidationControllers[kind] !== controller ||
+        (kind === "background" ? state.backgroundPhoto : state.groupPhoto) !== imageData ||
+        (kind === "group" && selectedPeople !== state.people)) return;
+    state.aiValidation[kind] = {
+      ...result, validatedPeopleCount: kind === "group" ? selectedPeople : undefined,
+    };
+  } catch (error) {
+    if (inputValidationControllers[kind] !== controller) return;
+    state.aiValidation[kind] = { valid: false, serviceError: true, issues: [error.message || "AI không sẵn sàng. Hãy thử lại."] };
+  } finally {
+    if (inputValidationControllers[kind] === controller) {
+      inputValidationControllers[kind] = null;
+      state.isUploading[kind] = false;
+      render();
+    }
   }
-  resetRecommendations();
+}
+function setConfig(kind, value) {
+  if (kind === "people") {
+    const count = Number(value);
+    if (count !== state.people) {
+      state.people = count;
+      invalidateInputValidation("group");
+      resetRecommendations();
+      if (state.groupPhoto) void validateInputPhoto("group", state.groupPhoto);
+    }
+  } else if (kind === "style" && state.style !== value) {
+    state.style = value;
+    resetRecommendations(); // Style does not change image validity.
+  }
   render();
 }
 function beginUpload(kind) {
@@ -406,21 +456,13 @@ async function processFile(file) {
   if (!file) return;
   const target = state.fileTarget;
   try {
-    const result =
-      (target === "background" || target === "group") &&
-      state.inputDemoScenario !== "technical"
-        ? await decodeDemoImage(file)
-        : await decodeFile(file);
-    
-    if (target === "background") {
-      state.backgroundPhoto = result.dataUrl;
-      state.inputFileValidated.background =
-        state.inputDemoScenario === "technical";
+    const result = await decodeFile(file); // Format, file size and pixel-resolution checks.
+    if (target === "background" || target === "group") {
+      invalidateInputValidation(target);
+      if (target === "background") state.backgroundPhoto = result.dataUrl;
+      else state.groupPhoto = result.dataUrl;
       resetRecommendations();
-    } else if (target === "group") {
-      state.groupPhoto = result.dataUrl;
-      state.inputFileValidated.group = state.inputDemoScenario === "technical";
-      resetRecommendations();
+      await validateInputPhoto(target, result.dataUrl);
     } else if (target === "capture" && state.page === "capture") {
       state.capturedPhoto = result.dataUrl;
       state.photoTitle = "";
@@ -432,28 +474,7 @@ async function processFile(file) {
       runCaptureSimilarity();
     } else return;
     render();
-
-    if ((target === "background" || target === "group") && state.inputDemoScenario === "technical") {
-      state.isUploading[target] = true;
-      render();
-      try {
-        state.aiValidation[target] = await validateSingleImage({ image: result.dataUrl, kind: target });
-      } catch (err) {
-        state.aiValidation[target] = { valid: false, issues: [err.message] };
-      }
-      state.isUploading[target] = false;
-      render();
-    }
-
-    toast(
-      target === "background" || target === "group"
-        ? state.inputDemoScenario === "technical"
-          ? "Ảnh đạt kiểm tra định dạng và kích thước; chưa xác thực nội dung ảnh."
-          : "Ảnh đã được thêm. Kết quả hiển thị theo kịch bản demo đã chọn."
-        : result.resized
-          ? `Đã thêm ảnh và tự thu nhỏ về ${result.width} × ${result.height}px.`
-          : "Đã thêm ảnh thành công.",
-    );
+    if (target === "capture") toast("Đã thêm ảnh thành công.");
   } catch (error) {
     toast(error.message || "Không đọc được ảnh.");
   }
@@ -472,38 +493,21 @@ async function launchInputCamera(kind) {
     toast(error.message || "Không thể mở camera.");
   }
 }
-function takeInputPhoto() {
+async function takeInputPhoto() {
   try {
-    const kind = state.inputCameraKind,
-      image = captureInput();
-    
-    if (kind === "background") {
-      state.backgroundPhoto = image.dataUrl;
-      state.inputFileValidated.background = true;
-    } else if (kind === "group") {
-      state.groupPhoto = image.dataUrl;
-      state.inputFileValidated.group = true;
-    }
+    const kind = state.inputCameraKind;
+    const image = captureInput();
+    if (kind !== "background" && kind !== "group") return;
+    invalidateInputValidation(kind);
+    if (kind === "background") state.backgroundPhoto = image.dataUrl;
+    else state.groupPhoto = image.dataUrl;
     stopInputCamera();
     closeModal();
     resetRecommendations();
     render();
-    toast("Đã chụp ảnh đầu vào.");
-
-    if (state.inputDemoScenario === "technical") {
-      state.isUploading[kind] = true;
-      render();
-      try {
-        state.aiValidation[kind] = await validateSingleImage({ image: image.dataUrl, kind });
-      } catch (err) {
-        state.aiValidation[kind] = { valid: false, issues: [err.message] };
-      }
-      state.isUploading[kind] = false;
-      render();
-    }
-
+    await validateInputPhoto(kind, image.dataUrl);
   } catch (error) {
-    toast(error.message);
+    toast(error.message || "Không thể chụp ảnh đầu vào.");
   }
 }
 
@@ -834,7 +838,7 @@ async function refreshLibrary() {
   state.libraryLoading = true;
   render();
   try {
-    const albums = await readAlbums();
+    const albums = await readAlbums(albumOwner());
     if (state.page === "library" && state.libraryToken === token)
       state.albums = albums;
   } catch (error) {
@@ -878,7 +882,7 @@ async function approve() {
       photos: [state.capturedPhoto],
     };
   try {
-    await storeAlbum(album);
+    await storeAlbum(album, albumOwner());
     state.capturedPhoto = null;
     state.photoTitle = "";
     state.similarityResult = null;
@@ -990,6 +994,12 @@ main.addEventListener("click", async (event) => {
     case "camera-input":
       await launchInputCamera(button.dataset.kind);
       break;
+    case "retry-input-validation": {
+      const kind = button.dataset.kind;
+      const photo = kind === "background" ? state.backgroundPhoto : state.groupPhoto;
+      if (photo && (kind === "background" || kind === "group")) await validateInputPhoto(kind, photo);
+      break;
+    }
     case "request-suggestions":
       await requestSuggestions();
       break;
@@ -1168,7 +1178,7 @@ $("#modalRoot").addEventListener("click", async (event) => {
       downloadAlbum(button.dataset.id);
       break;
     case "confirm-delete":
-      await deleteAlbum(button.dataset.id);
+      await deleteAlbum(button.dataset.id, albumOwner());
       modalClose();
       toast("Đã xóa ảnh.");
       refreshLibrary();
@@ -1297,7 +1307,7 @@ if (!state.user) {
   currentAccount()
     .then(({ user }) => {
       if (user && !state.user)
-        enterStudio({ name: user.username, email: user.email });
+        enterStudio({ id: user.id, name: user.username, email: user.email });
     })
     .catch(() => {});
 }

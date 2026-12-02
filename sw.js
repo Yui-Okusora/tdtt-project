@@ -1,5 +1,5 @@
 /* PoseXimi PWA v12: Korean Photobooth × Editorial Studio design refresh; API and uploaded photos are never cached. */
-const VERSION = "poseximi-v21-postgres-email-auth-20261117-assets-update";
+const VERSION = "poseximi-v17-real-ai-preload-20261130";
 const APP_FILES = [
   "./",
   "./index.html",
@@ -31,7 +31,7 @@ const APP_FILES = [
   "./css/experience-v10.css",
   "./css/v11-v6-elements.css",
   "./css/v12-integration.css",
-  "./css/upload-demo-v14.css",
+  "./css/upload-validation.css",
   "./css/ai-integration.css",
   "./js/design-system/tokens.js",
   "./js/components/primitives.js",
@@ -57,8 +57,7 @@ const APP_FILES = [
   "./js/views/library.js",
   "./js/services/ai.js",
   "./js/services/images.js",
-  "./js/services/input-photo-demo.js",
-  "./js/config/upload-demo-scenario.js",
+  "./js/services/input-photo-validation.js",
   "./js/services/storage.js",
   "./js/services/camera.js",
   "./js/services/auth.js",
@@ -89,7 +88,6 @@ const APP_FILES = [
   "./assets/icon-512.png",
   "./assets/icon-maskable-512.png",
   "./assets/apple-touch-icon.png",
-,
   "./assets/guide/cool-1.webp",
   "./assets/guide/cool-2.webp",
   "./assets/guide/cool-3.webp",

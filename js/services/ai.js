@@ -231,14 +231,40 @@ export async function previewPose({
   };
 }
 
+/** Reduce transfer size while keeping the original full-resolution gallery image untouched.
+ * Python applies a second, stricter resize before D1-Omni inference.
+ */
+export async function compactSimilarityImage(source, { maxEdge = 768, quality = 0.76 } = {}) {
+  const blob = await imageSourceToBlob(source);
+  if (typeof createImageBitmap !== "function" || typeof document === "undefined") return blob;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(blob);
+    const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const optimized = await new Promise((resolve, reject) =>
+      canvas.toBlob((result) => result ? resolve(result) : reject(new Error("Không thể nén ảnh.")), "image/jpeg", quality),
+    );
+    return optimized;
+  } catch (error) {
+    console.warn("Similarity upload optimization unavailable:", error);
+    return blob; // Python still resizes before inference.
+  } finally {
+    bitmap?.close?.();
+  }
+}
+
 /**
  * Stage 3: Score visual & posture similarity (0-100%) between the target preview/pose
  * and the user's captured photograph using System-1 (`d1-omni-2b`).
  */
 export async function evaluateCaptureSimilarity({ previewImage, capturedImage, signal }) {
   const [prevBlob, capBlob] = await Promise.all([
-    imageSourceToBlob(previewImage),
-    imageSourceToBlob(capturedImage),
+    compactSimilarityImage(previewImage),
+    compactSimilarityImage(capturedImage),
   ]);
 
   const form = new FormData();
@@ -264,11 +290,12 @@ export async function checkAiHealth() {
 /**
  * Stage 0: Validate individual uploaded image.
  */
-export async function validateSingleImage({ image, kind, signal }) {
+export async function validateSingleImage({ image, kind, peopleCount, signal }) {
   const blob = await imageSourceToBlob(image);
   const form = new FormData();
   form.append("image", blob, "upload.jpg");
   form.append("kind", kind);
+  if (kind === "group") form.append("people_count", String(peopleCount));
 
   return await postFormData(API_CONFIG.validateEndpoint, form, {
     signal,

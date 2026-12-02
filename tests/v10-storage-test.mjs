@@ -21,6 +21,11 @@ assert.equal(saved.length, 1);
 assert.equal(saved[0].title, "Kỉ niệm nhóm 3");
 await deleteAlbum(album.id);
 assert.equal((await readAlbums()).length, 0);
+await storeAlbum({ ...album, id: "a-owned" }, "user-a");
+assert.equal((await readAlbums("user-a")).length, 1);
+assert.equal((await readAlbums("user-b")).length, 0);
+await deleteAlbum("a-owned", "user-a");
+assert.equal((await readAlbums("user-a")).length, 0);
 console.log(
-  "PASS: IndexedDB fallback can store, read, and delete a named photo.",
+  "PASS: offline albums are stored and deleted within account scope.",
 );

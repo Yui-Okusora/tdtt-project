@@ -56,6 +56,9 @@ class PosePipelineConfig:
     rewarm_after_preview: bool = os.getenv("REWARM_AFTER_GEN", "true").lower() in ("1", "true", "yes")
     default_top_k: int = int(os.getenv("POSE_TOP_K", "5"))
     similarity_pass_threshold: float = float(os.getenv("SIMILARITY_PASS_THRESHOLD", "70.0"))
+    # D1-Omni image-token count depends on its tokenizer. Start small; retry smaller on overflow.
+    similarity_max_edge: int = max(96, min(224, int(os.getenv("SIMILARITY_MODEL_MAX_EDGE", "192"))))
+    similarity_retry_edge: int = max(64, min(128, int(os.getenv("SIMILARITY_RETRY_MAX_EDGE", "128"))))
 
 
 config = PosePipelineConfig()
@@ -77,6 +80,9 @@ _http_client: httpx.AsyncClient | None = None
 _db_pool: AsyncConnectionPool | None = None
 _db_pool_lock = asyncio.Lock()
 _background_tasks: set[asyncio.Task] = set()
+_model_warmup_lock = asyncio.Lock()
+_model_warmup_task: asyncio.Task | None = None
+_model_warmup_state: dict[str, Any] = {"status": "idle", "completed_at": None, "error": None}
 
 
 # ==============================================================================
@@ -205,16 +211,54 @@ async def preload_llama_model(client: httpx.AsyncClient, model_name: str) -> boo
 
 
 async def rewarm_vlm_stack(client: httpx.AsyncClient | None = None) -> None:
-    """Switches GPU group from sd_server back to llama_pair and loads SYS1 + VLM."""
+    """Load the SYS1 + VLM pair, serialized to prevent competing router load operations."""
     http = client or get_http_client()
-    await preload_llama_model(http, config.sys1_model)
-    await preload_llama_model(http, config.vlm_model)
+    async with _model_warmup_lock:
+        _model_warmup_state.update(status="warming", error=None)
+        try:
+            if not await preload_llama_model(http, config.sys1_model):
+                raise RuntimeError(f"Unable to preload {config.sys1_model}")
+            # Similarity only needs SYS1; a failing VLM preload should not block Stage 3.
+            vlm_ready = await preload_llama_model(http, config.vlm_model)
+            _model_warmup_state.update(
+                status="ready" if vlm_ready else "partial",
+                completed_at=time.time(),
+                error=None if vlm_ready else f"Could not preload optional VLM {config.vlm_model}",
+            )
+        except Exception as exc:
+            _model_warmup_state.update(status="failed", error=str(exc))
+            raise
 
 
-def _schedule_background(coro) -> None:
+def _schedule_background(coro) -> asyncio.Task:
     task = asyncio.create_task(coro)
     _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+    def _done(done: asyncio.Task) -> None:
+        _background_tasks.discard(done)
+        if not done.cancelled():
+            error = done.exception()
+            if error:
+                print(f"[PosePlugin Warn] Async warmup failed: {error}", flush=True)
+    task.add_done_callback(_done)
+    return task
+
+
+def schedule_model_warmup(client: httpx.AsyncClient | None = None) -> asyncio.Task:
+    """Schedule at service startup and immediately after image generation completes."""
+    global _model_warmup_task
+    _model_warmup_task = _schedule_background(rewarm_vlm_stack(client))
+    return _model_warmup_task
+
+
+async def wait_for_model_warmup() -> float:
+    """Do not run SYS1 inference while its background load is unfinished."""
+    task = _model_warmup_task or schedule_model_warmup()
+    start = time.perf_counter()
+    try:
+        await task
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"AI model warmup failed: {exc}") from exc
+    return round(time.perf_counter() - start, 3)
 
 
 async def drain_background_tasks() -> None:
@@ -227,7 +271,7 @@ async def startup_warmup(warm_vlm: bool = True) -> None:
     client = get_http_client()
     await get_db_pool()
     if warm_vlm:
-        _schedule_background(rewarm_vlm_stack(client))
+        schedule_model_warmup(client)
 
 
 async def shutdown_cleanup() -> None:
@@ -300,10 +344,24 @@ def _prepare_stage2_images(
     return bg_jpg, subj_jpg, pose_jpg, target_size
 
 
-def _prepare_similarity_images(preview_bytes: bytes, captured_bytes: bytes) -> tuple[str, str]:
-    prev_b64 = base64.b64encode(normalize_to_jpeg_bytes(preview_bytes, quality=88, max_edge=384)).decode()
-    cap_b64 = base64.b64encode(normalize_to_jpeg_bytes(captured_bytes, quality=88, max_edge=384)).decode()
+def _prepare_similarity_images(
+    preview_bytes: bytes, captured_bytes: bytes, max_edge: int | None = None
+) -> tuple[str, str]:
+    """Normalize the TWO D1 inputs before base64 encoding; originals remain untouched."""
+    edge = max_edge or config.similarity_max_edge
+    prev_b64 = base64.b64encode(normalize_to_jpeg_bytes(preview_bytes, quality=78, max_edge=edge)).decode()
+    cap_b64 = base64.b64encode(normalize_to_jpeg_bytes(captured_bytes, quality=78, max_edge=edge)).decode()
     return prev_b64, cap_b64
+
+
+def _is_context_overflow(response: httpx.Response) -> bool:
+    if response.status_code not in (400, 413, 422, 500, 502):
+        return False
+    detail = response.text.lower()
+    return any(term in detail for term in (
+        "too large to process", "physical batch size", "input tokens", "context size exceeded",
+        "context window", "tokens is too large",
+    ))
 
 
 def _encode_pose_thumbnail_b64(image_path: str, max_edge: int = 512) -> str | None:
@@ -885,7 +943,7 @@ async def run_stage2_preview(
     # Re-warm d1-omni-2b in background so Step 5 (capture similarity) is instant
     should_rewarm = config.rewarm_after_preview if rewarm_after is None else rewarm_after
     if should_rewarm:
-        _schedule_background(rewarm_vlm_stack(client))
+        schedule_model_warmup(client)
 
     return Stage2PreviewResponse(
         selected_pose_filename=selected_pose_filename,
@@ -935,10 +993,11 @@ async def evaluate_capture_similarity(
 
     t_total = time.perf_counter()
     client = get_http_client()
+    warmup_wait_sec = await wait_for_model_warmup()
 
     t0 = time.perf_counter()
     prev_b64, cap_b64 = await asyncio.to_thread(
-        _prepare_similarity_images, preview_bytes, captured_bytes
+        _prepare_similarity_images, preview_bytes, captured_bytes, config.similarity_max_edge
     )
     preprocess_sec = round(time.perf_counter() - t0, 3)
 
@@ -996,6 +1055,16 @@ async def evaluate_capture_similarity(
 
     t0 = time.perf_counter()
     res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=180.0)
+    retried_at_smaller_size = False
+    if _is_context_overflow(res) and config.similarity_retry_edge < config.similarity_max_edge:
+        print(f"[PosePlugin] Similarity request exceeded model token capacity; retrying at {config.similarity_retry_edge}px", flush=True)
+        prev_b64, cap_b64 = await asyncio.to_thread(
+            _prepare_similarity_images, preview_bytes, captured_bytes, config.similarity_retry_edge
+        )
+        payload["state"][1]["image_url"]["url"] = f"data:image/jpeg;base64,{prev_b64}"
+        payload["state"][3]["image_url"]["url"] = f"data:image/jpeg;base64,{cap_b64}"
+        retried_at_smaller_size = True
+        res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=180.0)
     _raise_with_detail(res, "systemone_similarity")
     inference_sec = round(time.perf_counter() - t0, 3)
 
@@ -1024,7 +1093,10 @@ async def evaluate_capture_similarity(
         raw_answers=answers,
         timings_sec={
             "preprocess": preprocess_sec,
+            "preload_wait": warmup_wait_sec,
             "inference": inference_sec,
+            "retried_at_smaller_size": int(retried_at_smaller_size),
+            "image_edge_used": config.similarity_retry_edge if retried_at_smaller_size else config.similarity_max_edge,
             "total": round(time.perf_counter() - t_total, 3),
         },
     )
@@ -1039,91 +1111,76 @@ pose_router = APIRouter(tags=["Pose Guided Composite"])
 @pose_router.post("/validate-upload", response_model=ImageValidationResponse)
 async def validate_upload_endpoint(
     image: UploadFile = File(...),
-    kind: str = Form(...)
+    kind: str = Form(...),
+    people_count: int | None = Form(None),
 ):
-    """Stage 0: Pre-check individual uploaded image (background or subject) using System-1."""
+    """Real, fail-closed Stage-0 System-1 content validation for EACH image."""
+    if kind not in ("background", "group"):
+        raise HTTPException(status_code=422, detail="kind must be background or group")
+    if kind == "group" and (people_count is None or not 1 <= people_count <= 4):
+        raise HTTPException(status_code=422, detail="people_count must be 1..4 for group images")
     img_bytes = await image.read()
-    client = get_http_client()
-    
-    def _resize():
-        return base64.b64encode(normalize_to_jpeg_bytes(img_bytes, quality=85, max_edge=384)).decode()
-    
-    img_b64 = await asyncio.to_thread(_resize)
+    if not img_bytes or len(img_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Image must be 1 byte to 10 MB")
 
+    await wait_for_model_warmup()
+    client = get_http_client()
+    img_b64 = await asyncio.to_thread(
+        lambda: base64.b64encode(normalize_to_jpeg_bytes(img_bytes, quality=80, max_edge=224)).decode()
+    )
+    questions = {
+        "valid": {"type": "choice", "instructions": "Is this a readable, clear, real photograph?",
+                  "criteria": {"yes": "Readable photograph", "no": "Blank, corrupt, or unreadable"}},
+        "usability": {"type": "score", "instructions": "Rate visibility, sharpness, and usable content.",
+                      "criteria": ["Unusable", "Poor visibility", "Usable", "Very clear"]},
+    }
     if kind == "background":
-        questions = {
-            "valid": {
-                "type": "choice",
-                "instructions": "Is this a valid, uncorrupted photograph?",
-                "criteria": {"yes": "Valid, uncorrupted photograph", "no": "Corrupted, blank, or invalid image"}
-            },
-            "usability": {
-                "type": "score",
-                "instructions": "Rate how usable this image is as a background scene for placing a person.",
-                "criteria": [
-                    "Unusable, corrupted, or no space",
-                    "Cluttered, very poor lighting, or cramped",
-                    "Usable background with clear floor or surface space",
-                    "Clean scene with ideal lighting and ample placement space"
-                ]
-            },
-            "has_people": {
-                "type": "choice",
-                "instructions": "Are there any people visible in this scene?",
-                "criteria": {"yes": "People are present in the image", "no": "No people, empty scene"}
-            }
+        questions["has_people"] = {
+            "type": "choice", "instructions": "Is ANY person or human body visible anywhere in this background?",
+            "criteria": {"yes": "One or more people visible", "no": "No people at all"},
         }
     else:
-        questions = {
-            "valid": {
-                "type": "choice",
-                "instructions": "Is this a valid, uncorrupted photograph?",
-                "criteria": {"yes": "Valid, uncorrupted photograph", "no": "Corrupted, blank, or invalid image"}
-            },
-            "usability": {
-                "type": "score",
-                "instructions": "Rate how clear and usable this image is as a subject reference.",
-                "criteria": [
-                    "No visible person or corrupted image",
-                    "Severely occluded, cropped, or blurry",
-                    "Clear person with minor issues",
-                    "Sharp, unobstructed full-body or half-body view"
-                ]
-            }
+        questions["people_count_match"] = {
+            "type": "choice",
+            "instructions": f"Count the visible people carefully. Are there EXACTLY {people_count} people (not fewer or more)?",
+            "criteria": {"yes": f"Exactly {people_count} people", "no": "Wrong number of people"},
+        }
+        questions["full_body_visible"] = {
+            "type": "choice",
+            "instructions": "For EVERY person, is the complete body visible from top of head to both feet, without cropping or occlusion?",
+            "criteria": {"yes": "Every person fully visible head to feet", "no": "At least one person cropped or obscured"},
         }
 
     payload = {
         "model": config.sys1_model,
-        "state": [
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
-        ],
-        "questions": questions
+        "state": [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}],
+        "questions": questions,
     }
-    
-    res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=60.0)
+    res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=120.0)
     _raise_with_detail(res, "systemone_validate")
-    answers = res.json().get("answers", {})
+    answers = res.json().get("answers") or {}
 
-    valid = answers.get("valid", {}).get("choice") == "yes"
-    score = answers.get("usability", {}).get("score", 2.0)
-    issues = []
+    def yes(key: str) -> bool:
+        return str((answers.get(key) or {}).get("choice", "")).lower() == "yes"
 
-    if not valid:
-        issues.append("Ảnh bị lỗi định dạng hoặc không thể phân tích.")
-    elif score < 1.0:
-        if kind == "background":
-            issues.append("Không gian chật, tối hoặc lộn xộn, không đủ chỗ trống để ghép người.")
-        else:
-            issues.append("Không thấy rõ người hoặc chủ thể bị che khuất/mất gốc quá nhiều.")
-            
-    if kind == "background" and answers.get("has_people", {}).get("choice") == "yes":
-        issues.append("Ảnh nền đang có người bên trong. Yêu cầu chụp bối cảnh hoàn toàn trống.")
-        valid = False
-
-    is_pass = valid and score >= 1.0 and (kind != "background" or answers.get("has_people", {}).get("choice") == "no")
-    
-    return ImageValidationResponse(valid=is_pass, usability_score=score, issues=issues)
-
+    try:
+        score = float((answers.get("usability") or {}).get("score"))
+    except (TypeError, ValueError):
+        score = 0.0  # Missing/unknown results must never produce a false positive.
+    issues: list[str] = []
+    if not yes("valid"):
+        issues.append("AI không thể xác nhận ảnh rõ nét và hợp lệ.")
+    if score < 1.0:
+        issues.append("Ảnh quá mờ, tối hoặc khó sử dụng.")
+    if kind == "background":
+        if not ((answers.get("has_people") or {}).get("choice") == "no"):
+            issues.append("Ảnh nền có người hoặc AI không thể xác nhận nền trống.")
+    else:
+        if not yes("people_count_match"):
+            issues.append(f"Ảnh cần có đúng {people_count} người.")
+        if not yes("full_body_visible"):
+            issues.append("Cần nhìn rõ toàn thân tất cả mọi người từ đầu đến chân.")
+    return ImageValidationResponse(valid=not issues, usability_score=score, issues=issues)
 
 
 @pose_router.post("/pose-candidates", response_model=Stage1CandidatesResponse)
@@ -1212,6 +1269,9 @@ async def ai_health_endpoint():
             "rerank": config.rerank_model,
         },
         "similarity_pass_threshold": config.similarity_pass_threshold,
+        "model_warmup": dict(_model_warmup_state),
+        "similarity_max_edge": config.similarity_max_edge,
+        "similarity_retry_edge": config.similarity_retry_edge,
     }
 
 # Standalone app fallback if run independently via `uvicorn pose_pipeline_plugin:app`

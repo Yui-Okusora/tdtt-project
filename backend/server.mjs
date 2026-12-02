@@ -1,74 +1,48 @@
 import http from "node:http";
-import { readFile, stat } from "node:fs/promises";
-import { extname, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createPool } from "./pool.mjs";
 import { createMailer } from "./mailer.mjs";
 import { createAuthHandler } from "./auth.mjs";
 import { createAiProxy } from "./ai-proxy.mjs";
+import { createRequestHandler } from "./http-app.mjs";
+import { hashSessionToken } from "./security.mjs";
 import { checkSecrets, HOST, PORT } from "./env.mjs";
 
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const MIME = {
-  ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
-  ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp",
-  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".json": "application/json",
-  ".webmanifest": "application/manifest+json", ".ico": "image/x-icon",
-};
-
-function errorResponse(res, status, message) {
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-  res.end(JSON.stringify({ message }));
-}
-
-async function serveFrontend(req, res, path) {
-  if (req.method !== "GET" && req.method !== "HEAD")
-    return errorResponse(res, 405, "Phương thức không hợp lệ.");
-  let requested;
-  try { requested = decodeURIComponent(path); }
-  catch { return errorResponse(res, 400, "Đường dẫn không hợp lệ."); }
-  const visible = requested === "/" || ["/index.html", "/sw.js", "/manifest.webmanifest"].includes(requested) ||
-    ["/js/", "/css/", "/assets/"].some((prefix) => requested.startsWith(prefix));
-  if (!visible || requested.includes("\\") || requested.split("/").some((part) => part.startsWith(".")))
-    return errorResponse(res, 404, "Không tìm thấy tài nguyên.");
-  const full = resolve(ROOT, `.${requested === "/" ? "/index.html" : requested}`);
-  if (full !== resolve(ROOT, "index.html") && !full.startsWith(resolve(ROOT) + sep))
-    return errorResponse(res, 403, "Không có quyền truy cập.");
-  try {
-    if (!(await stat(full)).isFile()) return errorResponse(res, 404, "Không tìm thấy file.");
-    res.writeHead(200, {
-      "Content-Type": MIME[extname(full)] || "application/octet-stream",
-      "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache",
-    });
-    res.end(req.method === "HEAD" ? undefined : await readFile(full));
-  } catch (error) {
-    if (error.code === "ENOENT") return errorResponse(res, 404, "Không tìm thấy file.");
-    throw error;
-  }
-}
-
 checkSecrets();
+if (process.env.NODE_ENV === "production" && !process.env.APP_ORIGIN?.startsWith("https://")) {
+  throw new Error("Production requires APP_ORIGIN=https://your-domain to secure cookies and origin checks.");
+}
 const pool = await createPool();
 const mail = await createMailer();
-const handleAuth = createAuthHandler({ pool, mail, secret: process.env.OTP_SECRET });
-const handleAiProxy = createAiProxy({ aiBaseUrl: process.env.AI_BACKEND_URL });
-
-const server = http.createServer(async (req, res) => {
-  let path;
-  try { path = new URL(req.url || "/", "http://localhost").pathname; }
-  catch { return errorResponse(res, 400, "URL không hợp lệ."); }
-  if (path.startsWith("/api/auth/")) return handleAuth(req, res, path);
-  if (path === "/api/v1" || path.startsWith("/api/v1/")) return handleAiProxy(req, res);
-  if (path.startsWith("/api/")) return errorResponse(res, 404, "API không tồn tại.");
-  try { return await serveFrontend(req, res, path); }
-  catch (error) { console.error(error); return errorResponse(res, 500, "Có lỗi máy chủ."); }
+const auth = createAuthHandler({ pool, mail, secret: process.env.OTP_SECRET });
+const requireAIAuth = process.env.AI_REQUIRE_AUTH === "1" ||
+  (process.env.NODE_ENV === "production" && process.env.AI_REQUIRE_AUTH !== "0");
+const ai = createAiProxy({
+  authorize: async (req, path) => {
+    if (path === "/api/v1/health" || !requireAIAuth) return true;
+    const session = (req.headers.cookie || "").split(";").map((part) => part.trim())
+      .find((part) => part.startsWith("poseximi_session="))?.split("=").slice(1).join("=");
+    if (!session || session.length > 200) return false;
+    const result = await pool.query(
+      `SELECT 1 FROM user_sessions s JOIN users u ON u.user_id=s.user_id
+       WHERE s.refresh_token_hash=$1 AND s.expires_at > NOW() AND u.is_verified=TRUE LIMIT 1`,
+      [hashSessionToken(session)],
+    );
+    return result.rows.length > 0;
+  },
 });
-
+const server = http.createServer(createRequestHandler({ auth, ai, pool }));
+server.headersTimeout = 15_000;
+server.requestTimeout = 120_000;
+server.keepAliveTimeout = 5_000;
+server.maxRequestsPerSocket = 100;
 server.listen(PORT, HOST, () => {
-  console.log(`PoseXimi: http://${HOST}:${PORT}`);
-  console.log(`PoseXimi AI Proxy (/api/v1/*) -> ${process.env.AI_BACKEND_URL || "http://127.0.0.1:8001"}`);
+  console.log(`PoseXimi Node gateway listening on http://${HOST}:${PORT}`);
+  console.log(`AI auth required: ${requireAIAuth ? "yes" : "no (development / opt-out)"}`);
 });
 for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.once(signal, () => server.close(() => pool.end().finally(() => process.exit(0))));
+  process.once(signal, () => {
+    server.close(() => pool.end().finally(() => process.exit(0)));
+    server.closeIdleConnections?.();
+    setTimeout(() => process.exit(1), 10_000).unref();
+  });
 }

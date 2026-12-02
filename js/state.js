@@ -1,7 +1,6 @@
 /** Reactive shared client state, NOT a server database or user account. */
 import { POSE_PRESETS } from "./data.js";
-import { areDemoPhotosValid } from "./services/input-photo-demo.js";
-import { UPLOAD_DEMO_SCENARIO } from "./config/upload-demo-scenario.js";
+import { areUploadedPhotosValid } from "./services/input-photo-validation.js";
 
 export const state = {
   user: null,
@@ -13,9 +12,6 @@ export const state = {
   background: "studio",
   backgroundPhoto: null,
   groupPhoto: null,
-  // Presenter-controlled simulation; not an AI/content validation result.
-  inputDemoScenario: UPLOAD_DEMO_SCENARIO,
-  inputFileValidated: { background: false, group: false },
   capturedPhoto: null,
   photoTitle: "",
   poseId: null,
@@ -95,13 +91,13 @@ export function currentPose() {
   return poseList().find((p) => p.id === state.poseId) || null;
 }
 export function inputsReady() {
-  return areDemoPhotosValid(
-    state.inputDemoScenario,
-    state.backgroundPhoto,
-    state.groupPhoto,
-    state.people,
-    state.inputFileValidated,
-  );
+  return areUploadedPhotosValid({
+    backgroundPhoto: state.backgroundPhoto,
+    groupPhoto: state.groupPhoto,
+    validation: state.aiValidation,
+    uploading: state.isUploading,
+    people: state.people,
+  });
 }
 export function canEnter(page) {
   if (page === "home" || page === "library") return true;

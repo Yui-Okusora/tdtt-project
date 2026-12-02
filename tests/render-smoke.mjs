@@ -21,8 +21,8 @@ test(
 );
 state.wizardStep = 2;
 test(
-  "wizard: 3 visual styles",
-  (CreateSessionWizard().match(/data-action="set-style"/g) || []).length === 3,
+  "wizard: 6 visual styles",
+  (CreateSessionWizard().match(/data-action="set-style"/g) || []).length === 6,
 );
 state.wizardStep = 3;
 test(
@@ -37,7 +37,13 @@ test(
 state.backgroundPhoto = "data:image/png;base64,Zw==";
 state.groupPhoto = "data:image/png;base64,Zw==";
 test(
-  "wizard: two photos enable CTA",
+  "wizard: photo uploads alone do not bypass AI validation",
+  /data-action="request-suggestions"[^>]+disabled/.test(CreateSessionWizard()),
+);
+state.aiValidation.background = { valid: true };
+state.aiValidation.group = { valid: true, validatedPeopleCount: state.people };
+test(
+  "wizard: two valid AI verdicts enable CTA",
   !/data-action="request-suggestions"[^>]+disabled/.test(CreateSessionWizard()),
 );
 state.recommendationsReady = true;

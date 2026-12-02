@@ -4,7 +4,7 @@ import { guidePhoto } from "../data/quick-guide.js";
 import { safe } from "../ui.js";
 import { iconMarkup } from "../icons.js";
 import { BaseCard, PrimaryButton, TextButton } from "./primitives.js";
-import { evaluateDemoPhoto } from "../services/input-photo-demo.js";
+import { evaluateUploadPhoto } from "../services/input-photo-validation.js";
 
 function stageProgress() {
   const labels = ["Số người", "Phong cách", "Ảnh đầu vào"];
@@ -49,13 +49,7 @@ function styleStep() {
 }
 /** Demo verdict is read from the selected script, never from pixel recognition. */
 function uploadTile(kind, label, hint, img) {
-  const result = evaluateDemoPhoto(
-    kind,
-    state.inputDemoScenario,
-    Boolean(img),
-    state.people,
-    state.inputFileValidated[kind],
-  );
+  const result = evaluateUploadPhoto(kind, Boolean(img), state.aiValidation[kind], state.isUploading[kind], state.people);
   const display = result.status !== "empty";
   const icon = result.status === "loading"
     ? "sparkles"
@@ -73,9 +67,10 @@ function uploadTile(kind, label, hint, img) {
     <div class="px-upload-buttons">
       <button type="button" data-action="upload-input" data-kind="${kind}">${iconMarkup("cloud-upload")}${img ? "Thay ảnh" : "Tải ảnh"}</button>
       <button type="button" data-action="camera-input" data-kind="${kind}">${iconMarkup("camera")}Chụp ảnh</button>
+      ${state.aiValidation[kind]?.serviceError ? `<button type="button" data-action="retry-input-validation" data-kind="${kind}">${iconMarkup("refresh-cw")}Thử kiểm tra lại</button>` : ""}
     </div>
     <div class="px-demo-result px-demo-result-${result.status}" role="status" aria-live="polite">
-      <div class="px-demo-result-heading">${iconMarkup(icon)}<strong>${safe(result.title)}</strong>${display ? `<span class="px-demo-label">${state.inputDemoScenario === "technical" ? "" : ""}</span>` : ""}</div>
+      <div class="px-demo-result-heading">${iconMarkup(icon)}<strong>${safe(result.title)}</strong></div>
       <p>${safe(result.detail)}</p>
       ${result.instruction ? `<p class="px-demo-fix">${safe(result.instruction)}</p>` : ""}
     </div>
@@ -85,35 +80,16 @@ function uploadTile(kind, label, hint, img) {
 
 function uploadStep() {
   const ready = inputsReady();
-  const bgResult = evaluateDemoPhoto(
-    "background",
-    state.inputDemoScenario,
-    !!state.backgroundPhoto,
-    state.people,
-    state.inputFileValidated.background,
-  );
-  const groupResult = evaluateDemoPhoto(
-    "group",
-    state.inputDemoScenario,
-    !!state.groupPhoto,
-    state.people,
-    state.inputFileValidated.group,
-  );
-  const invalid = [bgResult, groupResult].filter((result) =>
-    ["invalid", "unchecked"].includes(result.status),
-  );
-  const missing = [bgResult, groupResult].filter(
-    (result) => result.status === "empty",
-  );
+  const bgResult = evaluateUploadPhoto("background", !!state.backgroundPhoto, state.aiValidation.background, state.isUploading.background, state.people);
+  const groupResult = evaluateUploadPhoto("group", !!state.groupPhoto, state.aiValidation.group, state.isUploading.group, state.people);
+  const results = [bgResult, groupResult];
+  const missing = results.filter((r) => r.status === "empty").length;
+  const loading = results.some((r) => r.status === "loading");
   const message = ready
-    ? state.inputDemoScenario === "technical"
-      ? "Hai tệp đã qua kiểm tra kỹ thuật; chưa xác thực nội dung ảnh."
-      : "Cả hai ảnh đang ở trạng thái hợp lệ."
-    : missing.length
-      ? `Cần tải đủ 2 ảnh. Hiện còn thiếu ${missing.length} ảnh.`
-      : state.inputDemoScenario === "technical"
-        ? "Cần tải lại ảnh đã chọn trong chế độ demo để kiểm tra kỹ thuật."
-        : `Có ${invalid.length} ảnh không hợp lệ. Hãy xem hướng dẫn sửa bên dưới từng ảnh.`;
+    ? "Cả hai ảnh đã được AI xác nhận. Có thể gợi ý tư thế."
+    : missing ? `Còn thiếu ${missing} ảnh.`
+    : loading ? "AI đang kiểm tra ảnh đầu vào…"
+    : "Ảnh chưa đạt kiểm tra AI. Xem hướng dẫn bên dưới từng ảnh.";
   return BaseCard({
     eyebrow: "03 / ẢNH ĐẦU VÀO",
     title: "Kiểm tra ảnh trước khi chọn pose",
@@ -123,7 +99,7 @@ function uploadStep() {
         ${uploadTile("group", "Ảnh của nhóm", `Ảnh toàn thân đủ ${state.people} người`, state.groupPhoto)}</div>
       <div class="px-demo-summary ${ready ? "is-valid" : ""}" role="status" aria-live="polite">${iconMarkup(ready ? "checkbox" : "sparkles")}<span>${safe(message)}</span></div>
       
-      <div class="px-upload-note"><span>${state.inputDemoScenario === "technical" ? "Chế độ thường: JPG/PNG/WebP/AVIF, tối đa 10 MB, cạnh ngắn tối thiểu 480px. Nội dung ảnh chưa được AI xác thực." : ""}</span></div>
+      <div class="px-upload-note"><span>JPG/PNG/WebP/AVIF · tối đa 10 MB · cạnh ngắn tối thiểu 480px. Kết quả nội dung do AI đánh giá, không phải mô phỏng.</span></div>
       <div class="px-stage-footer">${TextButton({ label: "Quay lại", action: "wizard-back" })}${PrimaryButton({ label: state.analyzing ? "AI đang phân tích…" : "Gợi ý tư thế", action: "request-suggestions", icon: "sparkles", disabled: !ready || state.analyzing || state.isUploading.background || state.isUploading.group })}</div>
     `,
   });
