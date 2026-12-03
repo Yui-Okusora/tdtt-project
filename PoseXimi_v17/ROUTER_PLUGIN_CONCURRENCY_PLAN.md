@@ -1,6 +1,6 @@
 # Master Router + PoseXimi AI Plugin Concurrency Plan
 
-**Status:** Proposal; no runtime or GPU behavior has been changed by this document.  
+**Status:** Router clone and first plugin integration implemented; deployment and GPU/load validation remain outstanding.
 **Date:** 2026-12-03  
 **Target:** One 16 GB VRAM GPU; llama.cpp and stable-diffusion.cpp GPU groups are mutually exclusive.
 
@@ -18,6 +18,13 @@ The desired behavior is:
 
 No fixed concurrency value is prescribed here. Values must be measured using the actual GGUFs, vision projector, SD model, quantization, context sizes, SD image sizes, and the 16 GB GPU.
 
+### Implementation status
+
+- `master-router-improved.py` is a separate clone; the original router remains unchanged. It provides bounded group queues, group-yield scheduling, request limits, and explicit busy responses.
+- The plugin now checks readiness for the specific SYS1/VLM model on demand, coalesces same-model loads, and does not trigger speculative model loads after previews or at startup.
+- The Node proxy default is aligned to the router's default 32 pending requests plus active slots. Router `503`/`Retry-After` information is preserved for the frontend.
+- Native SD async jobs, per-user queue fairness, and browser job polling/cancellation remain deferred. No application, router, systemd service, or GPU was run in the development environment.
+
 ## 2. Current request topology
 
 | PoseXimi work | Model/backend mapping in `master-router.py` | GPU effect |
@@ -30,7 +37,7 @@ No fixed concurrency value is prescribed here. Values must be measured using the
 
 The current master-router backends are `llama_main` (`llama`, request semaphore 1), `llama_pair` (`pair`, semaphore 2), CPU `llama_rag` (semaphore 4), and `sd_server` (`sd`, semaphore 1). The `gpu_group` scheduler makes GPU groups mutually exclusive. These semaphore values are **in-flight backend request slots** in this Python script; they do not independently measure loaded-model count or VRAM use.
 
-The plugin currently calls `/v1/images/edits` synchronously and schedules a llama SYS1+VLM warmup after that request completes. Consequently, a preview can switch to SD and its automatic post-preview warmup can immediately request a switch back to `pair`, even if other users are waiting to generate previews.
+The plugin calls `/v1/images/edits` synchronously. The previous implementation scheduled a llama SYS1+VLM warmup after every request; the updated plugin now avoids that speculative switch and checks only the model needed by the next LLM inference.
 
 ## 3. Upstream capabilities that should shape the design
 
@@ -64,15 +71,15 @@ The current upstream server exposes the OpenAI-compatible `/v1/images/edits` rou
 
 ### `PoseXimi_v17/backend/ai/pose_pipeline_plugin.py`
 
-1. `schedule_model_warmup()` creates a new task each time; the warmup lock serializes work but does not coalesce repeated schedules.
-2. Stage-2 preview schedules SYS1+VLM preloading after every `/v1/images/edits` call. This may cause avoidable group thrashing.
-3. Stage-0 validation and Stage-3 similarity wait on warmup. Their request latency therefore includes model loading/switching, but the plugin has no queue position or estimated wait response.
+1. **Addressed:** per-model readiness uses an async lock so concurrent calls for one model share a single load; readiness checks are side-effect-free before deciding whether to call the router's load route.
+2. **Addressed:** Stage-2 no longer schedules SYS1+VLM preloading after `/v1/images/edits`.
+3. **Addressed:** Stage-0 and Stage-3 ensure only SYS1; scene analysis ensures only VLM. They still wait for necessary router switching/model loading, but do not preload unrelated models.
 4. The plugin expects a synchronous preview response. Switching to native SD async jobs needs a compatible plugin contract, and likely a browser/API change if the UI should display progress rather than wait on one long request.
-5. In the merged `PoseXimi_v17` project, this plugin is at the expected import path `backend/ai/pose_pipeline_plugin.py`. Keep that path when implementing; the standalone v17 update bundle originally placed it at a different path.
+5. The plugin remains at the merged-project import path `backend/ai/pose_pipeline_plugin.py`.
 
 ### Cross-layer admission
 
-The Node AI proxy has a separate global `AI_MAX_CONCURRENT` cap (default 3) and rejects additional proxy calls with 503 rather than queueing them. It counts HTTP requests, not GPU groups, users, or resident models. The router's queue/admission limits and Node's proxy cap must be designed together. Raising the Node cap without a bounded router queue would only move overload downstream.
+The Node AI proxy has a separate global `AI_MAX_CONCURRENT` cap (default 34) and returns a structured retryable busy response if that cap is reached. It counts HTTP requests, not GPU groups, users, or resident models. The improved router's bounded queue remains the primary GPU admission/fairness authority; align the Node cap with router queue capacity and active slots rather than raising it without bounds.
 
 ## 5. Target architecture
 

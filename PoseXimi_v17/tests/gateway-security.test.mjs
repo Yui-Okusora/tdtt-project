@@ -33,7 +33,7 @@ test("gateway serves frontend with security headers and health checks", async (t
   assert.equal((await fetch(base + "/api/v1/health?token=MustNotGoInURL")).status, 400);
   const sw = await fetch(base + "/sw.js");
   assert.equal(sw.status, 200);
-  assert.match(await sw.text(), /poseximi-v17-real-ai-preload/);
+  assert.match(await sw.text(), /poseximi-v17-router-aware-ai/);
 });
 
 test("AI proxy enforces methods, upload sizes, CORS, and strips cookies", async (t) => {
@@ -85,4 +85,32 @@ test("AI proxy can enforce authentication before large compute requests", async 
   const res = await fetch(`${base}/api/v1/preview`, { method:"POST", headers:{"content-type":"multipart/form-data; boundary=a"}, body:"--a--" });
   assert.equal(res.status,401);
   assert.equal(upstreamCalls,0);
+});
+
+test("AI proxy reports bounded admission pressure with a retryable busy code", async (t) => {
+  let markStarted;
+  let releaseUpstream;
+  const upstreamStarted = new Promise((resolve) => { markStarted = resolve; });
+  const upstreamGate = new Promise((resolve) => { releaseUpstream = resolve; });
+  const upstream = http.createServer(async (_req, res) => {
+    markStarted();
+    await upstreamGate;
+    res.end("ok");
+  });
+  const up = await listen(upstream);
+  t.after(() => shutdown(upstream));
+  const proxy = createAiProxy({ aiBaseUrl: up, maxConcurrent: 1 });
+  const gateway = http.createServer((req, res) => proxy(req, res));
+  const base = await listen(gateway);
+  t.after(() => shutdown(gateway));
+
+  const firstRequest = fetch(`${base}/api/v1/health`);
+  await upstreamStarted;
+  const busy = await fetch(`${base}/api/v1/health`);
+  assert.equal(busy.status, 503);
+  assert.equal(busy.headers.get("retry-after"), "2");
+  assert.equal((await busy.json()).code, "AI_BUSY");
+
+  releaseUpstream();
+  assert.equal((await firstRequest).status, 200);
 });

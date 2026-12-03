@@ -20,7 +20,7 @@ const HOP_BY_HOP = new Set([
 export function createAiProxy({
   aiBaseUrl = process.env.AI_BACKEND_URL || DEFAULT_AI_URL,
   maxBodyBytes = DEFAULT_BODY_LIMIT,
-  maxConcurrent = Number(process.env.AI_MAX_CONCURRENT || 3),
+  maxConcurrent = Number(process.env.AI_MAX_CONCURRENT || 34),
   authorize = async () => true,
 } = {}) {
   const target = new URL(aiBaseUrl);
@@ -28,7 +28,7 @@ export function createAiProxy({
     throw new Error("AI_BACKEND_URL must be an HTTP(S) service URL without credentials");
   }
   // Avoid a malformed environment value accidentally disabling concurrency limits.
-  maxConcurrent = Number.isFinite(maxConcurrent) ? Math.min(10, Math.max(1, Math.floor(maxConcurrent))) : 3;
+  maxConcurrent = Number.isFinite(maxConcurrent) ? Math.min(64, Math.max(1, Math.floor(maxConcurrent))) : 34;
   const transport = target.protocol === "https:" ? https : http;
   const basePath = target.pathname.replace(/\/$/, "");
   let inFlight = 0;
@@ -59,7 +59,15 @@ export function createAiProxy({
       console.error("AI authorization failed:", e.message);
       return jsonError(res, 503, "Tạm thời không xác minh được phiên đăng nhập.");
     }
-    if (inFlight >= maxConcurrent) return jsonError(res, 503, "AI đang bận, vui lòng thử lại.", { "Retry-After": "15" });
+    if (inFlight >= maxConcurrent) {
+      return jsonError(
+        res,
+        503,
+        "AI đang xử lý nhiều yêu cầu. Vui lòng thử lại sau.",
+        { "Retry-After": "2" },
+        { code: "AI_BUSY" },
+      );
+    }
     inFlight++;
 
     // Do not leak user cookies or untrusted forwarded headers to the AI service.

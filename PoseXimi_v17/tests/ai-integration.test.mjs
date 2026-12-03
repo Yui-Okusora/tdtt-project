@@ -248,6 +248,29 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
   state.poseId = null;
 });
 
+test("frontend exposes retry guidance for router busy responses", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalBaseUrl = API_CONFIG.baseUrl;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    API_CONFIG.baseUrl = originalBaseUrl;
+  });
+  API_CONFIG.baseUrl = "http://mock-gateway";
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ detail: { message: "GPU request queue is full", code: "AI_BUSY" } }),
+    { status: 503, headers: { "Retry-After": "2", "Content-Type": "application/json" } },
+  );
+
+  await assert.rejects(
+    fetchPoseCandidates({
+      backgroundImage: TINY_PNG_DATA_URL,
+      peopleImage: TINY_PNG_DATA_URL,
+      people: 1,
+    }),
+    (error) => error.status === 503 && error.message.includes("2 giây"),
+  );
+});
+
 test("AI proxy returns clean 502 JSON when Python AI backend is offline", async (t) => {
   const handleAiProxy = createAiProxy({ aiBaseUrl: "http://127.0.0.1:59999" });
   const gateway = http.createServer((req, res) => handleAiProxy(req, res));

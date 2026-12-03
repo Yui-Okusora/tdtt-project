@@ -94,10 +94,16 @@ async function postFormData(endpoint, formData, { signal, timeoutMs = 180_000 } 
 
     if (!response.ok) {
       const detail = data?.detail ?? data;
-      const msg =
+      const code = detail?.code ?? data?.code;
+      const retryAfter = response.headers.get("Retry-After");
+      const isBusy = response.status === 503 && (code === "AI_BUSY" || !code);
+      const upstreamMessage =
         (typeof detail === "object" && detail?.message) ||
         (typeof detail === "string" && detail) ||
-        data?.message ||
+        data?.message;
+      const msg = isBusy
+        ? `${upstreamMessage || "AI đang bận."} Vui lòng thử lại${retryAfter ? ` sau ${retryAfter} giây` : " sau ít phút"}.`
+        : upstreamMessage ||
         (response.status === 404
           ? `Endpoint AI chưa được kết nối (${endpoint}).`
           : response.status === 502

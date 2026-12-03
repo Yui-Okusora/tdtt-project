@@ -62,10 +62,12 @@ SMTP_PASS=REPLACE_WITH_GOOGLE_APP_PASSWORD
 MAIL_FROM="PoseXimi <your-verified-mailbox@gmail.com>"
 AI_BACKEND_URL=http://127.0.0.1:8001
 AI_REQUIRE_AUTH=1
-AI_MAX_CONCURRENT=3
+AI_MAX_CONCURRENT=34
+# Optional: use the same secret configured by the router for its load/unload endpoints.
+# ROUTER_ADMIN_TOKEN=REPLACE_WITH_ROUTER_SECRET
 ```
 
-Use `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` to generate OTP_SECRET. Never reuse passwords or commit this file. **Setting `AI_REQUIRE_AUTH=1` deliberately blocks guest users from expensive AI endpoints**; the frontend should offer local pose templates when AI is inaccessible.
+Use `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` to generate OTP_SECRET. Never reuse passwords or commit this file. **Setting `AI_REQUIRE_AUTH=1` deliberately blocks guest users from expensive AI endpoints**; the frontend should offer local pose templates when AI is inaccessible. `AI_MAX_CONCURRENT=34` lets the improved router own its default 32-request GPU queue plus active slots; tune it together with `GPU_MAX_PENDING_REQUESTS`, not independently.
 
 ```bash
 sudo chown root:poseximi /etc/poseximi/poseximi.env
