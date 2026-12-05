@@ -36,7 +36,7 @@ context = {
     'time': time, 'httpx': httpx,
     '_model_readiness_locks': {}, '_model_readiness_state': {},
     'config': SimpleNamespace(router_url='http://mock-router', sys1_model='d1-omni-2b',
-                              similarity_max_edge=192, similarity_retry_edge=128,
+                              similarity_max_edge=512, similarity_retry_edge=128,
                               similarity_pass_threshold=70, vlm_model='qwen-3.5-9b-vision',
                               router_admin_token='router-secret'),
 }
@@ -51,12 +51,31 @@ def make_image(width=1280, height=960):
     buff = io.BytesIO(); img.save(buff, 'PNG'); return buff.getvalue()
 
 
-def check_image_sizes(payload, limit):
-    for entry in payload['state']:
-        if entry['type'] != 'image_url': continue
-        encoded = entry['image_url']['url'].split(',', 1)[1]
+def expected_quantization(quality):
+    output = io.BytesIO()
+    Image.new('RGB', (8, 8)).save(output, format='JPEG', quality=quality)
+    with Image.open(io.BytesIO(output.getvalue())) as image:
+        return image.quantization
+
+
+def check_image_sizes(payload, limit, quality):
+    image_urls = list(payload.get('images', []))
+    for entry in payload.get('state', []):
+        if not isinstance(entry, dict):
+            continue
+        content = entry.get('content', [entry])
+        image_urls.extend(
+            item['image_url']['url']
+            for item in content
+            if isinstance(item, dict) and item.get('type') == 'image_url'
+        )
+    quantization = expected_quantization(quality)
+    for image_url in image_urls:
+        encoded = image_url.split(',', 1)[1]
         with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
             assert max(image.size) <= limit, f'Not resized under {limit}: {image.size}'
+            assert image.format == 'JPEG'
+            assert image.quantization == quantization, f'JPEG quality differs from {quality}'
 
 
 class FakeUpload:
@@ -79,7 +98,7 @@ async def test_validation():
         def __init__(self, answers): self.answers = answers; self.calls = []
         async def post(self, url, json, timeout):
             self.calls.append(json)
-            check_image_sizes(json, 224)
+            check_image_sizes(json, 384, 80)
             return Response(200, {'answers': self.answers})
     answers = dict(valid={'choice': 'yes'}, usability={'score': 2.4},
                    people_count_match={'choice': 'yes'}, full_body_visible={'choice': 'yes'})
@@ -91,6 +110,9 @@ async def test_validation():
     check = context['validate_upload_endpoint']
     ok = await check(image=FakeUpload(), kind='group', people_count=4)
     assert ok.valid and ok.usability_score == 2.4
+    assert client.calls[-1]['state'] == ''
+    assert len(client.calls[-1]['images']) == 1
+    assert client.calls[-1]['images'][0].startswith('data:image/jpeg;base64,')
     assert 'people_count_match' in client.calls[-1]['questions']
     assert 'full_body_visible' in client.calls[-1]['questions']
     answers['people_count_match'] = {'choice': 'no'}
@@ -107,7 +129,7 @@ async def test_validation():
     try: await check(image=FakeUpload(), kind='group', people_count=None)
     except HTTPException as e: assert e.status_code == 422
     else: raise AssertionError('Missing people_count was not rejected')
-    print('PASS Stage-0: actual AI requests, people/full-body checks, fail-closed, 224px')
+    print('PASS Stage-0: actual AI requests, people/full-body checks, fail-closed, 384px q80')
 
 
 async def test_similarity_retry_and_model_readiness():
@@ -117,9 +139,9 @@ async def test_similarity_retry_and_model_readiness():
         async def post(self, url, json, timeout):
             self.calls.append(json)
             if len(self.calls) == 1:
-                check_image_sizes(json, 192)
+                check_image_sizes(json, 512, 85)
                 return Response(422, {'error': 'input (42028 tokens) is too large to process; increase physical batch size'})
-            check_image_sizes(json, 128)
+            check_image_sizes(json, 128, 85)
             answers={field: {'score': 2.8} for field in ['pose_alignment','framing_and_angle','scene_and_background','overall_visual_match']}
             return Response(200, {'answers': answers})
     client = Client()
@@ -140,7 +162,7 @@ async def test_similarity_retry_and_model_readiness():
     assert len(client.calls) == 2
     assert result.timings_sec['retried_at_smaller_size'] == 1.0
     assert result.timings_sec['image_edge_used'] == 128.0
-    print('PASS Stage-3: waits for requested model, 192px first, 128px retry on token overflow')
+    print('PASS Stage-3: waits for requested model, 512px q85 first, 128px q85 retry on token overflow')
 
 
 async def test_model_readiness_is_single_flight():

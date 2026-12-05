@@ -4,8 +4,8 @@ This release is a code update of the PoseXimi v16 Node/FastAPI stack, **not** a 
 
 ## Changes
 
-1. **Similarity Stage-3:** `js/services/ai.js` reduces upload payload images to JPEG (max edge 768 px, quality 0.76) **without changing the photo stored in the library**. `backend/ai/pose_pipeline_plugin.py` always resizes *both* D1-Omni inputs to max edge 192 px; on a model context/token overflow response it retries once at 128 px. Neither a pixel cap nor an HTTP success is proof of an exact token count: verify actual inference with the running d1-omni model. If needed, set `SIMILARITY_MODEL_MAX_EDGE=160`, `SIMILARITY_RETRY_MAX_EDGE=96` and restart the Python process.
-2. **Stage-0 validation:** there is **no demo scenario bypass**. Each uploaded background and group photo triggers a real `POST /api/v1/validate-upload`. A group's request carries `people_count=1..4`. The System-1 model must explicitly approve the background as empty, and the group as having exactly the selected number of people and all heads/feet visible. Missing/ambiguous AI answers are rejected. These are model-based assessments, **not deterministic computer-vision guarantees**.
+1. **Similarity Stage-3:** `js/services/ai.js` reduces each upload payload image to JPEG (max edge 512 px, quality 0.85) **without changing the photo stored in the library**. `backend/ai/pose_pipeline_plugin.py` resizes *both* D1-Omni inputs to max edge 512 px at JPEG quality 85; on a model context/token overflow response it retries once at 128 px, still at quality 85. Neither a pixel cap nor an HTTP success is proof of an exact token count: verify actual inference with the running d1-omni model. `SIMILARITY_MODEL_MAX_EDGE` is configurable up to 512; restart the Python process after changing it.
+2. **Stage-0 validation:** there is **no demo scenario bypass**. Each uploaded background and group photo triggers a real `POST /api/v1/validate-upload`. The backend normalizes each image to JPEG (max edge 384 px, quality 80). A group's request carries `people_count=1..4`. The System-1 model must explicitly approve the background as empty, and the group as having exactly the selected number of people and all heads/feet visible. Missing/ambiguous AI answers are rejected. These are model-based assessments, **not deterministic computer-vision guarantees**.
 3. **Frontend state:** the validated status belongs to the exact uploaded data URL and selected people count; changing photo or count invalidates that result. An old response is ignored/aborted. An AI outage is shown separately with **Thử kiểm tra lại**, instead of claiming that the uploaded photograph is intrinsically invalid. `Gợi ý tư thế` stays disabled until both checks pass. Changing style does not rerun image validation.
 4. **Router-aware readiness:** FastAPI does not switch GPU groups on startup or after previews. Before a SYS1 or VLM inference it checks the router's read-only model list and coalesces any needed model load per model. Preview completion leaves the SD group active until actual LLM work is requested, avoiding speculative SD-to-LLM switching. `/api/v1/health` reports on-demand readiness and per-model state.
 5. **Concurrent admission:** Node admits up to `AI_MAX_CONCURRENT` requests (default 34) so requests reach the improved router's bounded queue instead of being rejected at the old default of three. Router `503` and `Retry-After` responses are preserved and shown as retryable busy errors. Keep the Node limit aligned with `GPU_MAX_PENDING_REQUESTS` plus active slots.
@@ -34,7 +34,7 @@ If the Python AI service is managed by systemd instead of PM2, restart **that** 
 ## Recommended `.env` (no secrets here)
 
 ```dotenv
-SIMILARITY_MODEL_MAX_EDGE=192
+SIMILARITY_MODEL_MAX_EDGE=512
 SIMILARITY_RETRY_MAX_EDGE=128
 ROUTER_URL=http://10.0.40.2:8000
 # If router admin auth is enabled, also set ROUTER_ADMIN_TOKEN to the same secret.
@@ -60,7 +60,7 @@ If your PWA still uses old scripts, update its service worker in Chrome Applicat
 
 ## Deployment limitations
 
-- Stage-0 checks are model judgments. A 224px resized image may not reliably detect four full bodies when people are small; evaluate accuracy on your actual sample photos. Missing answers fail closed.
+- Stage-0 checks are model judgments. A 384px resized image may not reliably detect four full bodies when people are small; evaluate accuracy on your actual sample photos. Missing answers fail closed.
 - Readiness checks and model loading are router-mediated, but another process can still unload the model between readiness and inference. Confirm VRAM/model availability and queue behavior in router logs under load.
 - Stage-1 currently performs its own scene validity pass. For strict server-side enforcement against modified browser clients, introduce server-signed image-validation attestations tied to image hashes, or validate again server-side when generating pose candidates.
 - Nginx and Node request limits are unchanged; continue using your configured Nginx client_max_body_size and Node 32 MB cap.

@@ -240,7 +240,7 @@ export async function previewPose({
 /** Reduce transfer size while keeping the original full-resolution gallery image untouched.
  * Python applies a second, stricter resize before D1-Omni inference.
  */
-export async function compactSimilarityImage(source, { maxEdge = 768, quality = 0.76 } = {}) {
+export async function compactSimilarityImage(source, { maxEdge = 512, quality = 0.85 } = {}) {
   const blob = await imageSourceToBlob(source);
   if (typeof createImageBitmap !== "function" || typeof document === "undefined") return blob;
   let bitmap;

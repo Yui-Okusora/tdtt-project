@@ -56,8 +56,8 @@ class PosePipelineConfig:
     router_admin_token: str | None = os.getenv("ROUTER_ADMIN_TOKEN") or None
     default_top_k: int = int(os.getenv("POSE_TOP_K", "5"))
     similarity_pass_threshold: float = float(os.getenv("SIMILARITY_PASS_THRESHOLD", "70.0"))
-    # D1-Omni image-token count depends on its tokenizer. Start small; retry smaller on overflow.
-    similarity_max_edge: int = max(96, min(224, int(os.getenv("SIMILARITY_MODEL_MAX_EDGE", "192"))))
+    # D1-Omni image-token count depends on its tokenizer; retry smaller if the context overflows.
+    similarity_max_edge: int = max(96, min(512, int(os.getenv("SIMILARITY_MODEL_MAX_EDGE", "512"))))
     similarity_retry_edge: int = max(64, min(128, int(os.getenv("SIMILARITY_RETRY_MAX_EDGE", "128"))))
 
 
@@ -341,8 +341,8 @@ def _prepare_similarity_images(
 ) -> tuple[str, str]:
     """Normalize the TWO D1 inputs before base64 encoding; originals remain untouched."""
     edge = max_edge or config.similarity_max_edge
-    prev_b64 = base64.b64encode(normalize_to_jpeg_bytes(preview_bytes, quality=78, max_edge=edge)).decode()
-    cap_b64 = base64.b64encode(normalize_to_jpeg_bytes(captured_bytes, quality=78, max_edge=edge)).decode()
+    prev_b64 = base64.b64encode(normalize_to_jpeg_bytes(preview_bytes, quality=85, max_edge=edge)).decode()
+    cap_b64 = base64.b64encode(normalize_to_jpeg_bytes(captured_bytes, quality=85, max_edge=edge)).decode()
     return prev_b64, cap_b64
 
 
@@ -992,10 +992,15 @@ async def evaluate_capture_similarity(
     payload = {
         "model": config.sys1_model,
         "state": [
-            {"type": "text", "text": "Image 1 (target AI preview composite):"},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{prev_b64}"}},
-            {"type": "text", "text": "Image 2 (user captured photograph):"},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{cap_b64}"}},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Image 1 (target AI preview composite):"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{prev_b64}"}},
+                    {"type": "text", "text": "Image 2 (user captured photograph):"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{cap_b64}"}},
+                ],
+            }
         ],
         "questions": {
             "pose_alignment": {
@@ -1049,8 +1054,8 @@ async def evaluate_capture_similarity(
         prev_b64, cap_b64 = await asyncio.to_thread(
             _prepare_similarity_images, preview_bytes, captured_bytes, config.similarity_retry_edge
         )
-        payload["state"][1]["image_url"]["url"] = f"data:image/jpeg;base64,{prev_b64}"
-        payload["state"][3]["image_url"]["url"] = f"data:image/jpeg;base64,{cap_b64}"
+        payload["state"][0]["content"][1]["image_url"]["url"] = f"data:image/jpeg;base64,{prev_b64}"
+        payload["state"][0]["content"][3]["image_url"]["url"] = f"data:image/jpeg;base64,{cap_b64}"
         retried_at_smaller_size = True
         res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=180.0)
     _raise_with_detail(res, "systemone_similarity")
@@ -1114,7 +1119,7 @@ async def validate_upload_endpoint(
     client = get_http_client()
     await ensure_model_ready(client, config.sys1_model)
     img_b64 = await asyncio.to_thread(
-        lambda: base64.b64encode(normalize_to_jpeg_bytes(img_bytes, quality=80, max_edge=224)).decode()
+        lambda: base64.b64encode(normalize_to_jpeg_bytes(img_bytes, quality=80, max_edge=384)).decode()
     )
     questions = {
         "valid": {"type": "choice", "instructions": "Is this a readable, clear, real photograph?",
@@ -1141,7 +1146,8 @@ async def validate_upload_endpoint(
 
     payload = {
         "model": config.sys1_model,
-        "state": [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}],
+        "state": "",
+        "images": [f"data:image/jpeg;base64,{img_b64}"],
         "questions": questions,
     }
     res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=120.0)
