@@ -53,11 +53,11 @@ class PosePipelineConfig:
     vlm_model: str = os.getenv("VLM_MODEL", "qwen-3.5-9b-vision")
     embed_model: str = os.getenv("EMBED_MODEL", "bge-m3")
     rerank_model: str = os.getenv("RERANK_MODEL", "bge-reranker-v2-m3")
-    rewarm_after_preview: bool = os.getenv("REWARM_AFTER_GEN", "true").lower() in ("1", "true", "yes")
+    router_admin_token: str | None = os.getenv("ROUTER_ADMIN_TOKEN") or None
     default_top_k: int = int(os.getenv("POSE_TOP_K", "5"))
     similarity_pass_threshold: float = float(os.getenv("SIMILARITY_PASS_THRESHOLD", "70.0"))
-    # D1-Omni image-token count depends on its tokenizer. Start small; retry smaller on overflow.
-    similarity_max_edge: int = max(96, min(224, int(os.getenv("SIMILARITY_MODEL_MAX_EDGE", "192"))))
+    # D1-Omni image-token count depends on its tokenizer; retry smaller if the context overflows.
+    similarity_max_edge: int = max(96, min(512, int(os.getenv("SIMILARITY_MODEL_MAX_EDGE", "512"))))
     similarity_retry_edge: int = max(64, min(128, int(os.getenv("SIMILARITY_RETRY_MAX_EDGE", "128"))))
 
 
@@ -79,10 +79,8 @@ SUPPORT_ALIASES = {
 _http_client: httpx.AsyncClient | None = None
 _db_pool: AsyncConnectionPool | None = None
 _db_pool_lock = asyncio.Lock()
-_background_tasks: set[asyncio.Task] = set()
-_model_warmup_lock = asyncio.Lock()
-_model_warmup_task: asyncio.Task | None = None
-_model_warmup_state: dict[str, Any] = {"status": "idle", "completed_at": None, "error": None}
+_model_readiness_locks: dict[str, asyncio.Lock] = {}
+_model_readiness_state: dict[str, str] = {}
 
 
 # ==============================================================================
@@ -141,7 +139,10 @@ class CaptureSimilarityResponse(BaseModel):
 def get_http_client() -> httpx.AsyncClient:
     global _http_client
     if _http_client is None or _http_client.is_closed:
-        _http_client = httpx.AsyncClient(timeout=900.0)
+        _http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(900.0, connect=10.0),
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+        )
     return _http_client
 
 
@@ -185,98 +186,89 @@ async def close_db_pool() -> None:
 
 def _raise_with_detail(res: httpx.Response, step: str) -> None:
     if res.is_error:
+        try:
+            payload = res.json()
+        except ValueError:
+            payload = res.text
+        upstream_detail = payload.get("detail", payload) if isinstance(payload, dict) else payload
+        retry_after = res.headers.get("retry-after")
+        headers = {"Retry-After": retry_after} if retry_after else None
         raise HTTPException(
-            status_code=502,
-            detail=f"[{step}] Router {res.status_code} at {res.request.url}: {res.text}",
+            status_code=res.status_code,
+            detail={
+                "message": f"[{step}] Router {res.status_code}: {str(upstream_detail)[:1000]}",
+                "code": "AI_BUSY" if res.status_code == 503 else "AI_ROUTER_ERROR",
+            },
+            headers=headers,
         )
 
 
 async def preload_llama_model(client: httpx.AsyncClient, model_name: str) -> bool:
     t0 = time.perf_counter()
+    headers = {}
+    if config.router_admin_token:
+        headers["X-Router-Admin-Token"] = config.router_admin_token
     try:
         res = await client.post(
             f"{config.router_url}/v1/models/load",
             json={"model": model_name},
+            headers=headers,
             timeout=180.0,
         )
+        _raise_with_detail(res, f"model_load:{model_name}")
         elapsed = round(time.perf_counter() - t0, 2)
-        if res.is_error:
-            print(f"[PosePlugin Warn] Preload {model_name} failed ({res.status_code}, {elapsed}s)", flush=True)
-            return False
         print(f"[PosePlugin] Loaded {model_name} ({elapsed}s)", flush=True)
         return True
+    except HTTPException:
+        raise
     except Exception as exc:
-        print(f"[PosePlugin Warn] Preload {model_name} error: {exc}", flush=True)
-        return False
+        raise HTTPException(
+            status_code=502,
+            detail={"message": f"Unable to load model {model_name}: {exc}", "code": "AI_BACKEND_UNAVAILABLE"},
+        ) from exc
 
 
-async def rewarm_vlm_stack(client: httpx.AsyncClient | None = None) -> None:
-    """Load the SYS1 + VLM pair, serialized to prevent competing router load operations."""
-    http = client or get_http_client()
-    async with _model_warmup_lock:
-        _model_warmup_state.update(status="warming", error=None)
+async def ensure_model_ready(client: httpx.AsyncClient, model_name: str) -> float:
+    """Checks active router residency and coalesces loads for the requested model."""
+    lock = _model_readiness_locks.setdefault(model_name, asyncio.Lock())
+    start = time.perf_counter()
+    async with lock:
+        _model_readiness_state[model_name] = "checking"
         try:
-            if not await preload_llama_model(http, config.sys1_model):
-                raise RuntimeError(f"Unable to preload {config.sys1_model}")
-            # Similarity only needs SYS1; a failing VLM preload should not block Stage 3.
-            vlm_ready = await preload_llama_model(http, config.vlm_model)
-            _model_warmup_state.update(
-                status="ready" if vlm_ready else "partial",
-                completed_at=time.time(),
-                error=None if vlm_ready else f"Could not preload optional VLM {config.vlm_model}",
-            )
-        except Exception as exc:
-            _model_warmup_state.update(status="failed", error=str(exc))
+            response = await client.get(f"{config.router_url}/models", timeout=10.0)
+            _raise_with_detail(response, "models")
+            try:
+                model_payload = response.json()
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail={"message": "Router returned invalid model-list JSON", "code": "AI_ROUTER_ERROR"},
+                ) from exc
+            models = model_payload.get("data", []) if isinstance(model_payload, dict) else []
+            if not isinstance(models, list):
+                raise HTTPException(
+                    status_code=502,
+                    detail={"message": "Router returned an invalid model list", "code": "AI_ROUTER_ERROR"},
+                )
+            if any(item.get("id") == model_name for item in models if isinstance(item, dict)):
+                _model_readiness_state[model_name] = "ready"
+                return round(time.perf_counter() - start, 3)
+            await preload_llama_model(client, model_name)
+            _model_readiness_state[model_name] = "ready"
+            return round(time.perf_counter() - start, 3)
+        except Exception:
+            _model_readiness_state[model_name] = "failed"
             raise
 
 
-def _schedule_background(coro) -> asyncio.Task:
-    task = asyncio.create_task(coro)
-    _background_tasks.add(task)
-    def _done(done: asyncio.Task) -> None:
-        _background_tasks.discard(done)
-        if not done.cancelled():
-            error = done.exception()
-            if error:
-                print(f"[PosePlugin Warn] Async warmup failed: {error}", flush=True)
-    task.add_done_callback(_done)
-    return task
-
-
-def schedule_model_warmup(client: httpx.AsyncClient | None = None) -> asyncio.Task:
-    """Schedule at service startup and immediately after image generation completes."""
-    global _model_warmup_task
-    _model_warmup_task = _schedule_background(rewarm_vlm_stack(client))
-    return _model_warmup_task
-
-
-async def wait_for_model_warmup() -> float:
-    """Do not run SYS1 inference while its background load is unfinished."""
-    task = _model_warmup_task or schedule_model_warmup()
-    start = time.perf_counter()
-    try:
-        await task
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"AI model warmup failed: {exc}") from exc
-    return round(time.perf_counter() - start, 3)
-
-
-async def drain_background_tasks() -> None:
-    if _background_tasks:
-        await asyncio.gather(*list(_background_tasks), return_exceptions=True)
-
-
-async def startup_warmup(warm_vlm: bool = True) -> None:
-    """Call from your existing FastAPI startup/lifespan hook."""
-    client = get_http_client()
+async def startup_resources() -> None:
+    """Initialize shared resources without switching GPU groups at startup."""
+    get_http_client()
     await get_db_pool()
-    if warm_vlm:
-        schedule_model_warmup(client)
 
 
 async def shutdown_cleanup() -> None:
     """Call from your existing FastAPI shutdown/lifespan hook."""
-    await drain_background_tasks()
     await close_db_pool()
     global _http_client
     if _http_client is not None and not _http_client.is_closed:
@@ -349,8 +341,8 @@ def _prepare_similarity_images(
 ) -> tuple[str, str]:
     """Normalize the TWO D1 inputs before base64 encoding; originals remain untouched."""
     edge = max_edge or config.similarity_max_edge
-    prev_b64 = base64.b64encode(normalize_to_jpeg_bytes(preview_bytes, quality=78, max_edge=edge)).decode()
-    cap_b64 = base64.b64encode(normalize_to_jpeg_bytes(captured_bytes, quality=78, max_edge=edge)).decode()
+    prev_b64 = base64.b64encode(normalize_to_jpeg_bytes(preview_bytes, quality=85, max_edge=edge)).decode()
+    cap_b64 = base64.b64encode(normalize_to_jpeg_bytes(captured_bytes, quality=85, max_edge=edge)).decode()
     return prev_b64, cap_b64
 
 
@@ -525,6 +517,7 @@ def _parse_vlm_json(content: str, forced_count: int | None = None) -> dict:
 
 
 async def validate_inputs(client: httpx.AsyncClient, bg_b64: str, subj_b64: str) -> dict:
+    await ensure_model_ready(client, config.sys1_model)
     payload = {
         "model": config.sys1_model,
         "state": [
@@ -596,6 +589,7 @@ async def analyze_scene_and_subjects(
     target_style: str | None,
     people_count: int | None,
 ) -> dict:
+    await ensure_model_ready(client, config.vlm_model)
     constraints = []
     if people_count is not None:
         constraints.append(f"Target people count: {people_count}.")
@@ -883,7 +877,6 @@ async def run_stage2_preview(
     cfg_scale: float = 1.0,
     steps: int | None = 16,
     max_edge: int = 1024,
-    rewarm_after: bool | None = None,
 ) -> Stage2PreviewResponse:
     """Executes Step 4 using the user-selected pose from Stage 1."""
     if not bg_bytes or not subj_bytes:
@@ -940,11 +933,6 @@ async def run_stage2_preview(
     generation_sec = round(time.perf_counter() - t0, 3)
     output_b64 = res.json()["data"][0]["b64_json"]
 
-    # Re-warm d1-omni-2b in background so Step 5 (capture similarity) is instant
-    should_rewarm = config.rewarm_after_preview if rewarm_after is None else rewarm_after
-    if should_rewarm:
-        schedule_model_warmup(client)
-
     return Stage2PreviewResponse(
         selected_pose_filename=selected_pose_filename,
         fabricated_prompt=fabricated_prompt,
@@ -993,7 +981,7 @@ async def evaluate_capture_similarity(
 
     t_total = time.perf_counter()
     client = get_http_client()
-    warmup_wait_sec = await wait_for_model_warmup()
+    model_ready_wait_sec = await ensure_model_ready(client, config.sys1_model)
 
     t0 = time.perf_counter()
     prev_b64, cap_b64 = await asyncio.to_thread(
@@ -1004,10 +992,15 @@ async def evaluate_capture_similarity(
     payload = {
         "model": config.sys1_model,
         "state": [
-            {"type": "text", "text": "Image 1 (target AI preview composite):"},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{prev_b64}"}},
-            {"type": "text", "text": "Image 2 (user captured photograph):"},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{cap_b64}"}},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Image 1 (target AI preview composite):"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{prev_b64}"}},
+                    {"type": "text", "text": "Image 2 (user captured photograph):"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{cap_b64}"}},
+                ],
+            }
         ],
         "questions": {
             "pose_alignment": {
@@ -1061,8 +1054,8 @@ async def evaluate_capture_similarity(
         prev_b64, cap_b64 = await asyncio.to_thread(
             _prepare_similarity_images, preview_bytes, captured_bytes, config.similarity_retry_edge
         )
-        payload["state"][1]["image_url"]["url"] = f"data:image/jpeg;base64,{prev_b64}"
-        payload["state"][3]["image_url"]["url"] = f"data:image/jpeg;base64,{cap_b64}"
+        payload["state"][0]["content"][1]["image_url"]["url"] = f"data:image/jpeg;base64,{prev_b64}"
+        payload["state"][0]["content"][3]["image_url"]["url"] = f"data:image/jpeg;base64,{cap_b64}"
         retried_at_smaller_size = True
         res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=180.0)
     _raise_with_detail(res, "systemone_similarity")
@@ -1093,7 +1086,7 @@ async def evaluate_capture_similarity(
         raw_answers=answers,
         timings_sec={
             "preprocess": preprocess_sec,
-            "preload_wait": warmup_wait_sec,
+            "preload_wait": model_ready_wait_sec,
             "inference": inference_sec,
             "retried_at_smaller_size": int(retried_at_smaller_size),
             "image_edge_used": config.similarity_retry_edge if retried_at_smaller_size else config.similarity_max_edge,
@@ -1123,10 +1116,10 @@ async def validate_upload_endpoint(
     if not img_bytes or len(img_bytes) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Image must be 1 byte to 10 MB")
 
-    await wait_for_model_warmup()
     client = get_http_client()
+    await ensure_model_ready(client, config.sys1_model)
     img_b64 = await asyncio.to_thread(
-        lambda: base64.b64encode(normalize_to_jpeg_bytes(img_bytes, quality=80, max_edge=224)).decode()
+        lambda: base64.b64encode(normalize_to_jpeg_bytes(img_bytes, quality=80, max_edge=384)).decode()
     )
     questions = {
         "valid": {"type": "choice", "instructions": "Is this a readable, clear, real photograph?",
@@ -1153,7 +1146,8 @@ async def validate_upload_endpoint(
 
     payload = {
         "model": config.sys1_model,
-        "state": [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}],
+        "state": "",
+        "images": [f"data:image/jpeg;base64,{img_b64}"],
         "questions": questions,
     }
     res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=120.0)
@@ -1269,7 +1263,7 @@ async def ai_health_endpoint():
             "rerank": config.rerank_model,
         },
         "similarity_pass_threshold": config.similarity_pass_threshold,
-        "model_warmup": dict(_model_warmup_state),
+        "model_warmup": {"status": "on-demand", "models": dict(_model_readiness_state)},
         "similarity_max_edge": config.similarity_max_edge,
         "similarity_retry_edge": config.similarity_retry_edge,
     }
@@ -1277,7 +1271,7 @@ async def ai_health_endpoint():
 # Standalone app fallback if run independently via `uvicorn pose_pipeline_plugin:app`
 @asynccontextmanager
 async def _standalone_lifespan(app: FastAPI):
-    await startup_warmup(warm_vlm=True)
+    await startup_resources()
     try:
         yield
     finally:

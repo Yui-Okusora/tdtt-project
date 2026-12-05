@@ -94,10 +94,16 @@ async function postFormData(endpoint, formData, { signal, timeoutMs = 180_000 } 
 
     if (!response.ok) {
       const detail = data?.detail ?? data;
-      const msg =
+      const code = detail?.code ?? data?.code;
+      const retryAfter = response.headers.get("Retry-After");
+      const isBusy = response.status === 503 && (code === "AI_BUSY" || !code);
+      const upstreamMessage =
         (typeof detail === "object" && detail?.message) ||
         (typeof detail === "string" && detail) ||
-        data?.message ||
+        data?.message;
+      const msg = isBusy
+        ? `${upstreamMessage || "AI đang bận."} Vui lòng thử lại${retryAfter ? ` sau ${retryAfter} giây` : " sau ít phút"}.`
+        : upstreamMessage ||
         (response.status === 404
           ? `Endpoint AI chưa được kết nối (${endpoint}).`
           : response.status === 502
@@ -234,7 +240,7 @@ export async function previewPose({
 /** Reduce transfer size while keeping the original full-resolution gallery image untouched.
  * Python applies a second, stricter resize before D1-Omni inference.
  */
-export async function compactSimilarityImage(source, { maxEdge = 768, quality = 0.76 } = {}) {
+export async function compactSimilarityImage(source, { maxEdge = 512, quality = 0.85 } = {}) {
   const blob = await imageSourceToBlob(source);
   if (typeof createImageBitmap !== "function" || typeof document === "undefined") return blob;
   let bitmap;

@@ -1,5 +1,5 @@
 /* PoseXimi PWA v12: Korean Photobooth × Editorial Studio design refresh; API and uploaded photos are never cached. */
-const VERSION = "poseximi-v17-real-ai-preload-20261130";
+const VERSION = "poseximi-v17-router-aware-ai-20261203";
 const APP_FILES = [
   "./",
   "./index.html",
