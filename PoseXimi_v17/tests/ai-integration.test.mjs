@@ -1,0 +1,284 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { createAiProxy } from "../backend/ai-proxy.mjs";
+import { state, poseList, currentPose } from "../js/state.js";
+import {
+  fetchPoseCandidates,
+  previewPose,
+  evaluateCaptureSimilarity,
+  checkAiHealth,
+  API_CONFIG,
+} from "../js/services/ai.js";
+import { PoseCarousel } from "../js/components/PoseCarousel.js";
+import { PoseDetailModal } from "../js/components/PoseDetailModal.js";
+import { CameraScreen } from "../js/components/CameraScreen.js";
+import { CreateSessionWizard } from "../js/components/CreateSessionWizard.js";
+import { renderResult } from "../js/views/result.js";
+
+const TINY_PNG_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const TINY_PNG_DATA_URL = `data:image/png;base64,${TINY_PNG_B64}`;
+
+async function startTestServers() {
+  // 1. Mock Python FastAPI AI server
+  const received = [];
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const rawBody = Buffer.concat(chunks);
+    received.push({
+      method: req.method,
+      url: req.url,
+      contentType: req.headers["content-type"] || "",
+      bodyLen: rawBody.length,
+    });
+
+    if (req.url === "/api/v1/health" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok", service: "poseximi-ai-pipeline" }));
+      return;
+    }
+
+    if (req.url === "/api/v1/pose-candidates" && req.method === "POST") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          validation: {
+            bg_valid: { choice: "yes" },
+            subj_valid: { choice: "yes" },
+            bg_usability: { score: 3 },
+            subject_usability: { score: 3 },
+          },
+          analysis: {
+            bg_desc: "modern sunlit cafe with wooden table",
+            bg_angle: "eye level",
+            available_supports: ["seated", "ground"],
+            available_props: ["chair", "table"],
+            placement_hint: "seated near the sunlit window",
+            subject_count: 2,
+            subject_descs: ["a person in white shirt", "a person in denim jacket"],
+            pose_search_query: "seated casual duo cafe",
+          },
+          candidate_poses: [
+            {
+              filename: "casual_pose_2_person_001265.jpg",
+              relevance_score: 0.92,
+              metadata: {
+                shot: "medium_shot",
+                angle: "eye_level",
+                support: "seated",
+                tags: ["casual", "cafe_vibe"],
+                group_prompt: "Two friends leaning slightly toward each other with warm smiles.",
+                poses: ["resting chin lightly on hand", "relaxed posture with one arm on table"],
+              },
+              preview_b64: TINY_PNG_B64,
+            },
+          ],
+          timings_sec: { total: 0.42 },
+        }),
+      );
+      return;
+    }
+
+    if (req.url === "/api/v1/preview" && req.method === "POST") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          selected_pose_filename: "casual_pose_2_person_001265.jpg",
+          fabricated_prompt: "Composite two friends from Picture 2 into Picture 1...",
+          timings_sec: { generation: 1.2, total: 1.3 },
+          image_b64: TINY_PNG_B64,
+        }),
+      );
+      return;
+    }
+
+    if (req.url === "/api/v1/similarity" && req.method === "POST") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          similarity_score: 84.5,
+          passed: true,
+          threshold: 70.0,
+          breakdown: {
+            pose_alignment: 86.0,
+            framing_and_angle: 82.0,
+            scene_and_background: 80.0,
+            overall_visual_match: 87.0,
+          },
+          raw_answers: {},
+          timings_sec: { total: 0.25 },
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ detail: "Not found" }));
+  });
+
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
+
+  // 2. Node.js AI reverse proxy server (simulating backend/server.mjs)
+  const handleAiProxy = createAiProxy({ aiBaseUrl: upstreamUrl });
+  const gateway = http.createServer((req, res) => {
+    if (req.url.startsWith("/api/v1")) return handleAiProxy(req, res);
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => gateway.listen(0, "127.0.0.1", r));
+  const gatewayUrl = `http://127.0.0.1:${gateway.address().port}`;
+
+  return {
+    gatewayUrl,
+    received,
+    close: async () => {
+      await new Promise((r) => gateway.close(r));
+      await new Promise((r) => upstream.close(r));
+    },
+  };
+}
+
+test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & frontend services", async (t) => {
+  const srv = await startTestServers();
+  t.after(srv.close);
+
+  API_CONFIG.baseUrl = srv.gatewayUrl;
+  t.after(() => {
+    API_CONFIG.baseUrl = "";
+  });
+
+  // Health check
+  const health = await checkAiHealth();
+  assert.equal(health.status, "ok");
+
+  // Stage 1: Pose candidates
+  const stage1 = await fetchPoseCandidates({
+    backgroundImage: TINY_PNG_DATA_URL,
+    peopleImage: TINY_PNG_DATA_URL,
+    people: 2,
+    style: "Casual",
+    topK: 6,
+  });
+  assert.equal(stage1.candidate_poses.length, 1);
+  assert.equal(stage1.candidate_poses[0].filename, "casual_pose_2_person_001265.jpg");
+  assert.match(srv.received.at(-1).contentType, /multipart\/form-data/);
+
+  // Populate frontend state as app.js does
+  state.backgroundPhoto = TINY_PNG_DATA_URL;
+  state.groupPhoto = TINY_PNG_DATA_URL;
+  state.people = 2;
+  state.aiValidation = { background: { valid: true }, group: { valid: true, validatedPeopleCount: 2 } };
+  state.recommendationsReady = true;
+  state.aiAnalysis = stage1.analysis;
+  state.aiCandidates = stage1.candidate_poses.map((cand, idx) => ({
+    id: cand.filename,
+    filename: cand.filename,
+    title: "Casual · Cafe vibe",
+    description: cand.metadata.group_prompt,
+    previewUrl: `data:image/png;base64,${cand.preview_b64}`,
+    relevanceScore: cand.relevance_score,
+    metadata: cand.metadata,
+    variant: idx,
+  }));
+
+  assert.equal(poseList().length, 1);
+  const carouselHtml = PoseCarousel();
+  assert.match(carouselHtml, /px-pose-real-img/);
+  assert.match(carouselHtml, /Xem tư thế/); // v12+ design omits numeric badges
+  assert.match(carouselHtml, /seated near the sunlit window/);
+
+  const detailHtml = PoseDetailModal("casual_pose_2_person_001265.jpg");
+  assert.match(detailHtml, /Two friends leaning slightly/);
+  assert.match(detailHtml, /preview-pose/);
+
+  // Stage 2: Preview composite
+  const stage2 = await previewPose({
+    poseId: "casual_pose_2_person_001265.jpg",
+    selectedPoseFilename: "casual_pose_2_person_001265.jpg",
+    people: 2,
+    style: "Casual",
+    backgroundImage: TINY_PNG_DATA_URL,
+    peopleImage: TINY_PNG_DATA_URL,
+    analysis: stage1.analysis,
+  });
+  assert.match(stage2.imageUrl, /^data:image\/png;base64,/);
+
+  state.poseId = "casual_pose_2_person_001265.jpg";
+  state.aiPreviewByPose[state.poseId] = stage2.imageUrl;
+  state.previewImage = stage2.imageUrl;
+
+  const camHtml = CameraScreen();
+  assert.match(camHtml, /AI PREVIEW/);
+  assert.match(camHtml, /px-pose-real-img/);
+
+  // Stage 3: Capture similarity check
+  state.capturedPhoto = TINY_PNG_DATA_URL;
+  const stage3 = await evaluateCaptureSimilarity({
+    previewImage: stage2.imageUrl,
+    capturedImage: state.capturedPhoto,
+  });
+  assert.equal(stage3.similarity_score, 84.5);
+  assert.equal(stage3.passed, true);
+
+  state.similarityResult = stage3;
+  const resultHtml = renderResult();
+  assert.match(resultHtml, /84\.5%/);
+  assert.match(resultHtml, /Đạt chuẩn/);
+  assert.match(resultHtml, /86%/);
+
+  // System-1 422 validation alert rendering in wizard
+  state.wizardStep = 3;
+  state.aiValidationError = {
+    message: "Input images failed System-1 quality gate",
+    validation: { bg_valid: { choice: "no" } },
+  };
+  const wizardHtml = CreateSessionWizard();
+  assert.match(wizardHtml, /px-demo-result|px-ai-validation-alert/); // v15 demo mode replaces AI warning with configured status
+
+  // Reset state cleanly
+  state.aiCandidates = [];
+  state.aiAnalysis = null;
+  state.aiValidationError = null;
+  state.similarityResult = null;
+  state.previewImage = null;
+  state.capturedPhoto = null;
+  state.poseId = null;
+});
+
+test("frontend exposes retry guidance for router busy responses", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalBaseUrl = API_CONFIG.baseUrl;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    API_CONFIG.baseUrl = originalBaseUrl;
+  });
+  API_CONFIG.baseUrl = "http://mock-gateway";
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ detail: { message: "GPU request queue is full", code: "AI_BUSY" } }),
+    { status: 503, headers: { "Retry-After": "2", "Content-Type": "application/json" } },
+  );
+
+  await assert.rejects(
+    fetchPoseCandidates({
+      backgroundImage: TINY_PNG_DATA_URL,
+      peopleImage: TINY_PNG_DATA_URL,
+      people: 1,
+    }),
+    (error) => error.status === 503 && error.message.includes("2 giây"),
+  );
+});
+
+test("AI proxy returns clean 502 JSON when Python AI backend is offline", async (t) => {
+  const handleAiProxy = createAiProxy({ aiBaseUrl: "http://127.0.0.1:59999" });
+  const gateway = http.createServer((req, res) => handleAiProxy(req, res));
+  await new Promise((r) => gateway.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => gateway.close(r)));
+
+  const res = await fetch(`http://127.0.0.1:${gateway.address().port}/api/v1/health`);
+  assert.equal(res.status, 502);
+  const body = await res.json();
+  assert.equal(body.code, "AI_BACKEND_UNAVAILABLE");
+});

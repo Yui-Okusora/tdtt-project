@@ -1,0 +1,74 @@
+/models:
+total 52
+drwxr-xr-x 2 root root  4 Dec  4 18:58 BGE
+drwxr-xr-x 2 root root  6 Dec  4 18:59 D1
+drwxr-xr-x 3 root root 10 Dec  4 18:55 Gemma4
+drwxr-xr-x 2 root root  7 Dec  4 17:21 Inkling2Mini
+drwxr-xr-x 2 root root  7 Dec  4 18:58 Qwen3.5
+drwxr-xr-x 3 root root  7 Dec  4 17:32 Qwen3.6
+drwxr-xr-x 2 root root 10 Dec  4 17:56 Qwen3.8
+
+/models/BGE:
+total 849521
+-rw-r--r-- 1 root root 437778496 Dec  4 18:58 bge-m3-Q4_K_M.gguf
+-rw-r--r-- 1 root root 438376864 Dec  4 18:58 bge-reranker-v2-m3-Q4_K_M.gguf
+
+/models/D1:
+total 3827682
+-rw-r--r-- 1 root root 1099629888 Dec  4 18:59 d1-2B-Q4_K_M.gguf
+-rw-r--r-- 1 root root 1846241408 Dec  4 18:59 d1-Omni-2B-Q8_0.gguf
+-rw-r--r-- 1 root root  378995744 Dec  4 18:59 mmproj-d1-2B-F16.gguf
+-rw-r--r-- 1 root root  609957088 Dec  4 18:59 mmproj-d1-Omni-2B-BF16.gguf
+
+/models/Gemma4:
+total 16314756
+-rw-r--r-- 1 root root 6716357440 Dec  4 18:53 gemma-4-12b-it-IQ4_NL.gguf
+-rw-r--r-- 1 root root  175115840 Dec  4 18:53 gemma-4-12b-mmproj-bf16.gguf
+-rw-r--r-- 1 root root 3106738272 Dec  4 18:54 gemma-4-E2B-it-Q4_K_M.gguf
+-rw-r--r-- 1 root root  986833728 Dec  4 18:54 gemma-4-E2B-mmproj-bf16.gguf
+-rw-r--r-- 1 root root 4977171584 Dec  4 18:55 gemma-4-E4B-it-Q4_K_M.gguf
+-rw-r--r-- 1 root root  991552320 Dec  4 18:55 gemma-4-E4B-mmproj-bf16.gguf
+drwxr-xr-x 2 root root          2 Dec  4 18:55 MTP
+-rw-r--r-- 1 root root  465109248 Dec  4 18:55 mtp-gemma-4-12b-it-Q8_0.gguf
+
+/models/Gemma4/MTP:
+total 0
+
+/models/Inkling2Mini:
+total 29699703
+-rw-r--r-- 1 root root  8486237632 Dec  4 17:13 Inkling-2-Mini-UD-IQ2_XXS.gguf
+-rw-r--r-- 1 root root 11663310784 Dec  4 17:17 Inkling-2-Mini-UD-IQ3_XXS.gguf
+-rw-r--r-- 1 root root  9138716608 Dec  4 17:21 Inkling-2-Mini-UD-Q2_K_XL.gguf
+-rw-r--r-- 1 root root   641805760 Dec  4 17:21 mmproj-BF16.gguf
+-rw-r--r-- 1 root root   639348160 Dec  4 17:21 mmproj-F16.gguf
+
+/models/Qwen3.5:
+total 10892187
+-rw-r--r-- 1 root root  921705024 Dec  4 18:58 mmproj-Qwen3.5-9B-BF16.gguf
+-rw-r--r-- 1 root root  558772480 Dec  4 18:55 Qwen3.5-0.8B-UD-Q4_K_XL.gguf
+-rw-r--r-- 1 root root 1280835840 Dec  4 18:56 Qwen3.5-2B-Q4_K_M.gguf
+-rw-r--r-- 1 root root 2740937888 Dec  4 18:56 Qwen3.5-4B-Q4_K_M.gguf
+-rw-r--r-- 1 root root 5680522464 Dec  4 18:58 Qwen3.5-9B-Q4_K_M.gguf
+
+/models/Qwen3.6:
+total 26326495
+-rw-r--r-- 1 root root   931146304 Dec  4 17:22 mmproj-BF16.gguf
+-rw-r--r-- 1 root root   927607360 Dec  4 17:22 mmproj-F16.gguf
+drwxr-xr-x 2 root root           3 Nov 28 18:43 MTP
+-rw-r--r-- 1 root root 15791278304 Dec  4 17:29 Qwen3.6-27B-Q4_0.gguf
+-rw-r--r-- 1 root root  9388779744 Dec  4 17:32 Qwen3.6-27B-UD-IQ2_XXS.gguf
+
+/models/Qwen3.6/MTP:
+total 9312929
+-rw-r--r-- 1 root root 9567265920 Nov 28 18:50 Qwen3.6-27B-UD-IQ2_XXS.gguf
+
+/models/Qwen3.8:
+total 71439076
+-rw-r--r-- 1 root root   931146432 Dec  4 17:33 mmproj-BF16.gguf
+-rw-r--r-- 1 root root   927607488 Dec  4 17:33 mmproj-F16.gguf
+-rw-r--r-- 1 root root  1369590656 Dec  4 17:34 mtp-Qwen3.8-27B-Q4_0.gguf
+-rw-r--r-- 1 root root 29047086048 Dec  4 17:43 Qwen3.8-27B-Q8_0.gguf
+-rw-r--r-- 1 root root  8422719488 Dec  4 17:46 Qwen3.8-27B-UD-IQ2_S.gguf
+-rw-r--r-- 1 root root  7206043648 Dec  4 17:48 Qwen3.8-27B-UD-IQ2_XXS.gguf
+-rw-r--r-- 1 root root 10934860704 Dec  4 17:51 Qwen3.8-27B-UD-IQ3_XXS.gguf
+-rw-r--r-- 1 root root 14352911264 Dec  4 17:56 Qwen3.8-27B-UD-IQ4_XS.gguf

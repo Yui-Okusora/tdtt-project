@@ -1,0 +1,200 @@
+/* PoseXimi AI Pipeline Integration Styles (Stage 1 Candidates, Stage 2 Preview, Stage 3 Similarity) */
+.px-pose-real-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.px-pose-photo {
+  position: relative;
+}
+
+.px-pose-match-badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(24, 16, 22, 0.78);
+  color: #fff;
+  backdrop-filter: blur(6px);
+}
+
+.px-ai-scene-hint {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--px-surface-alt, #f7eef1);
+  color: var(--px-ink, #2a1921);
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.px-ai-analyzing-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  border-radius: 16px;
+  background: var(--px-surface-alt, #f7eef1);
+  border: 1px solid var(--px-hairline, #e8d6dc);
+}
+
+.px-ai-analyzing-banner .loading-spinner {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.px-ai-analyzing-banner p {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--px-subtle, #6d5560);
+}
+
+.px-ai-validation-alert {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #fff2f4;
+  border: 1px solid #f0b7c2;
+  color: #8f1d36;
+  font-size: 13px;
+}
+
+.px-ai-validation-alert strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.px-ai-validation-alert ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.px-pose-meta-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.px-pose-meta-chip {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: capitalize;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--px-surface-alt, #f7eef1);
+  color: var(--px-brand, #9c2f53);
+}
+
+.px-cached-preview-note {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1c7c54;
+  margin: 6px 0 2px;
+}
+
+.px-prompt-details {
+  margin: 10px 0 4px;
+  font-size: 12px;
+  color: var(--px-subtle, #6d5560);
+  text-align: left;
+}
+
+.px-prompt-details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.px-similarity-box {
+  display: grid;
+  gap: 14px;
+}
+
+.px-similarity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.px-similarity-head h3 {
+  margin: 2px 0 0;
+  font-size: 19px;
+}
+
+.px-similarity-badge {
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.px-similarity-badge.is-pass {
+  background: #e3f7ed;
+  color: #166a45;
+}
+
+.px-similarity-badge.is-warn {
+  background: #fff3df;
+  color: #9a5b13;
+}
+
+.px-similarity-meters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px 16px;
+}
+
+.px-meter-row {
+  display: grid;
+  gap: 5px;
+}
+
+.px-meter-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+}
+
+.px-meter-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
+
+.px-meter-track span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--px-brand, #b45477);
+  transition: width 0.35s ease;
+}
+
+.px-similarity-coaching ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.px-similarity-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.px-similarity-note {
+  font-size: 12.5px;
+  color: var(--px-subtle, #6d5560);
+  margin: 6px 0;
+}
