@@ -1,6 +1,0 @@
-Delete these obsolete files after applying the update:
-css/upload-demo-v14.css
-js/config/upload-demo-scenario.js
-js/services/input-photo-demo.js
-tests/v14-demo-upload.mjs
-tests/v15-demo-config.mjs
