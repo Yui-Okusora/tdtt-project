@@ -66,6 +66,7 @@ const APP_FILES = [
   "./js/services/pose-feedback.js",
   "./js/services/signup-validation.js",
   "./js/services/photo-title.js",
+  "./js/services/session-state.js",
   "./js/views/appearance-picker.js",
   "./assets/style-casual.png",
   "./assets/style-fashion.png",

@@ -16,9 +16,13 @@ function renderSimilaritySection(pose) {
   const hasRef = Boolean(state.aiPreviewByPose?.[pose.id] || state.previewImage || pose.previewUrl);
 
   if (state.similarityLoading) {
-    return `<section class="feedback-box px-similarity-box is-loading" aria-live="polite">
-      <div class="px-similarity-head"><strong>AI đang chấm điểm độ khớp tư thế…</strong><span class="mini-badge">SYSTEM-1</span></div>
+    return `<section class="feedback-box px-similarity-box is-loading" aria-live="polite" aria-busy="true">
+      <div class="px-similarity-head">
+        <strong class="px-similarity-loading-title"><span class="px-ai-pulse-dot" aria-hidden="true"></span>AI đang chấm điểm độ khớp tư thế…</strong>
+        <span class="mini-badge px-ai-badge-pulse">SYSTEM-1</span>
+      </div>
       <p>Đang đối chiếu tư thế tay chân, góc máy và bối cảnh với ảnh mẫu.</p>
+      <div class="px-ai-shimmer-track" aria-hidden="true"><span></span></div>
     </section>`;
   }
 

@@ -391,7 +391,7 @@
   min-width: 0;
 }
 .px-upload-art {
-  height: 200px;
+  height: clamp(220px, 28vw, 300px);
   border-radius: 17px;
   background: var(--px-surface-alt);
   display: flex;
@@ -413,7 +413,7 @@
 .px-upload-art img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .px-upload-content {
   display: flex;
@@ -597,13 +597,13 @@
   position: relative;
   border-radius: 16px;
   overflow: hidden;
-  aspect-ratio: 4/4.15;
+  aspect-ratio: 3/4;
   background: var(--px-surface-alt);
 }
 .px-pose-photo .pose-illustration {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .px-photo-expand {
   position: absolute;
@@ -745,15 +745,20 @@
   flex: 1;
   display: grid;
   place-items: center;
-  min-height: 210px;
+  min-height: 260px;
+  max-height: 56dvh;
+  padding: 10px;
   overflow: hidden;
   border-radius: 22px;
   background: var(--px-surface-alt);
 }
-.px-detail-art svg {
+.px-detail-art svg,
+.px-detail-art img {
   width: 100%;
   height: 100%;
-  max-height: 55vh;
+  max-height: 52dvh;
+  object-fit: contain;
+  border-radius: 14px;
 }
 .px-detail-tip {
   display: flex;
@@ -1178,7 +1183,7 @@ body.px-in-camera {
   padding: 15px;
 }
 .px-main .album-thumbs img {
-  object-fit: cover;
+  object-fit: contain;
 }
 /* ── Responsive and reduced motion ── */
 @media (max-width: 850px) {
@@ -1342,7 +1347,7 @@ body.px-in-camera {
     gap: 13px;
   }
   .px-upload-art {
-    height: 160px;
+    height: 220px;
   }
   .px-stage-footer {
     gap: 7px;
