@@ -3,7 +3,7 @@ import { poseSVG } from "../art.js";
 import { safe } from "../ui.js";
 import { heading, photoGrid } from "./shared.js";
 import { retakeCoaching, buildSimilarityCoaching } from "../services/pose-feedback.js";
-import { AnalyzingImageLoader } from "../components/LoadingIndicators.js";
+import { PortraitOutlineLoader } from "../components/LoadingIndicators.js";
 
 function renderReferenceMedia(pose) {
   const refImg = state.aiPreviewByPose?.[pose.id] || state.previewImage || pose.previewUrl;
@@ -33,7 +33,7 @@ function renderSimilaritySection(pose) {
   if (state.similarityLoading) {
     return `<section class="feedback-box px-similarity-box is-loading" aria-live="polite" aria-busy="true">
       <div class="px-similarity-loading-body">
-        ${AnalyzingImageLoader({ className: "px-analyzing-similarity", label: "AI đang đối chiếu độ tương đồng ảnh" })}
+        ${PortraitOutlineLoader({ className: "px-portrait-loader-similarity", label: "AI đang đối chiếu độ tương đồng ảnh" })}
         <div class="px-similarity-loading-copy">
           <div class="px-similarity-head">
             <strong class="px-similarity-loading-title"><span class="px-ai-pulse-dot" aria-hidden="true"></span>AI đang chấm điểm độ khớp tư thế…</strong>
@@ -117,5 +117,5 @@ export function renderResult() {
    <p id="photoTitleHelp" class="px-photo-naming-help">Tên sẽ xuất hiện trong Thư viện và khi bạn tải ảnh về.</p>
    <p id="photoTitleError" class="px-photo-naming-error" role="alert" hidden></p>
  </section>
- <div class="approval-bar"><div><strong>Hài lòng với bức ảnh?</strong><p>Đặt tên và lưu ảnh vào thư viện trên thiết bị hiện tại.</p></div><div class="approval-actions"><button class="btn btn-outline" data-action="retake" type="button" ${state.busy ? "disabled" : ""}>Chụp lại</button><button class="btn btn-primary" data-action="approve" type="button" ${state.busy ? "disabled" : ""}>${state.busy ? "Đang lưu…" : "✓ Lưu ảnh vào thư viện"}</button></div></div>`;
+ <div class="approval-bar"><div><strong>Hài lòng với bức ảnh?</strong><p>Đặt tên và lưu ảnh vào thư viện trên thiết bị hiện tại.</p></div><div class="approval-actions"><button class="btn btn-outline" data-action="retake" type="button" ${state.busy ? "disabled" : ""}>Chụp lại</button><button class="btn btn-primary" data-action="approve" type="button" ${state.busy ? "disabled" : ""}>${state.busy ? "Đang lưu…" : "Lưu ảnh vào thư viện"}</button></div></div>`;
 }

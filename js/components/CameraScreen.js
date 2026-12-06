@@ -37,7 +37,7 @@ export function CameraScreen() {
    ${
      camera.showPoseOverlay && !photo ?
        `<aside class="px-pose-note" style="opacity:${camera.overlayOpacity}" aria-label="Ảnh mẫu tư thế đang chọn">
-     <div class="px-pose-note-head"><span>${hasAiComposite ? "AI PREVIEW" : "POSE MẪU"}</span><button type="button" class="px-pose-note-close" data-action="toggle-pose-overlay" aria-label="Ẩn ảnh mẫu" title="Ẩn ảnh mẫu">×</button></div>
+     <div class="px-pose-note-head"><span>${hasAiComposite ? "AI PREVIEW" : "POSE MẪU"}</span><button type="button" class="px-pose-note-close" data-action="toggle-pose-overlay" data-no-icon="true" aria-label="Ẩn ảnh mẫu" title="Ẩn ảnh mẫu">×</button></div>
      <div class="px-pose-note-image">${renderCornerPoseReference(pose)}</div>
    </aside>`
      : ""

@@ -81,6 +81,7 @@ export function decorateIcons(root = document) {
       "button[data-action],button#logoutBtn,button#loginSubmit,button#sidebarToggle",
     )
     .forEach((btn) => {
+      if (btn.dataset.noIcon === "true") return;
       let name =
         btn.id === "logoutBtn"
           ? "logout-2"

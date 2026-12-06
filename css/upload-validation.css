@@ -21,10 +21,9 @@
   border: 1px solid color-mix(in srgb, var(--px-brand, #8c2044) 24%, transparent);
   box-shadow: 0 10px 26px rgba(34, 18, 28, 0.14);
 }
-.px-analyzing-upload-art {
-  width: 52px;
-  height: 52px;
-  --loading-ui-analyzing-image-background: var(--px-surface, #fff);
+.px-portrait-loader-upload {
+  width: 84px;
+  height: 84px;
 }
 .px-demo-image-tag {
   z-index: 3;

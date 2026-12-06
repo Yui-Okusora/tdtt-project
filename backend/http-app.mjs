@@ -77,9 +77,15 @@ export async function serveFrontend(req, res, path, root = ROOT) {
     }
     const file = await stat(actual);
     if (!file.isFile()) return jsonError(res, 404, "Không tìm thấy tài nguyên.");
+    const ext = extname(full);
+    const noCache =
+      path === "/sw.js" ||
+      path === "/index.html" ||
+      path === "/" ||
+      [".js", ".mjs", ".css"].includes(ext);
     const headers = {
-      "Content-Type": MIME[extname(full)] || "application/octet-stream",
-      "Cache-Control": path === "/sw.js" || path === "/index.html" || path === "/" ? "no-cache" : "public, max-age=3600",
+      "Content-Type": MIME[ext] || "application/octet-stream",
+      "Cache-Control": noCache ? "no-cache" : "public, max-age=3600",
       "Accept-Ranges": "bytes",
     };
     const range = parseByteRange(req.headers.range, file.size);

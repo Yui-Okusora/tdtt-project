@@ -20,7 +20,9 @@ const { state } = await import("../js/state.js");
 const { CreateSessionWizard } = await import("../js/components/CreateSessionWizard.js");
 const { PoseCarousel } = await import("../js/components/PoseCarousel.js");
 const { LoadingVideo } = await import("../js/components/LoadingIndicators.js");
+const { CameraScreen } = await import("../js/components/CameraScreen.js");
 const { renderResult } = await import("../js/views/result.js");
+const { renderLibrary } = await import("../js/views/library.js");
 const { createRequestHandler } = await import("../backend/http-app.mjs");
 const {
   buildUrlHash,
@@ -81,9 +83,10 @@ check("result similarity loading box includes pulse dot, badge pulse, and shimme
 
   const html = renderResult();
   assert.match(html, /px-similarity-box is-loading/);
-  assert.match(html, /px-analyzing-image/);
-  assert.match(html, /px-analyzing-image-cover/);
-  assert.match(html, /px-analyzing-image-bar/);
+  assert.match(html, /px-portrait-loader-similarity/);
+  assert.match(html, /class="px-portrait-loader"/);
+  assert.equal((html.match(/<path pathLength="360"/g) || []).length, 15);
+  assert.doesNotMatch(html, /px-analyzing-image/);
   assert.match(html, /px-ai-pulse-dot/);
   assert.match(html, /px-ai-badge-pulse/);
   assert.match(html, /px-ai-shimmer-track/);
@@ -98,7 +101,10 @@ check("CreateSessionWizard upload loading state uses synchronized AI pulse and s
   state.isUploading.background = true;
   const html = CreateSessionWizard();
   assert.match(html, /px-upload-analyzing-overlay/);
-  assert.match(html, /px-analyzing-image/);
+  assert.match(html, /px-portrait-loader-upload/);
+  assert.match(html, /class="px-portrait-loader"/);
+  assert.equal((html.match(/<path pathLength="360"/g) || []).length, 15);
+  assert.doesNotMatch(html, /px-analyzing-image/);
   assert.match(html, /px-demo-image-tag-loading/);
   assert.match(html, /px-demo-result-loading/);
   assert.match(html, /px-ai-pulse-dot/);
@@ -192,6 +198,15 @@ await (async () => {
     assert.equal(head.status, 200);
     assert.equal(head.headers.get("content-type"), "video/mp4");
     assert.equal(head.headers.get("accept-ranges"), "bytes");
+    assert.equal(head.headers.get("cache-control"), "public, max-age=3600");
+
+    const jsHead = await fetch(`${base}/js/app.js`, { method: "HEAD" });
+    assert.equal(jsHead.status, 200);
+    assert.equal(jsHead.headers.get("cache-control"), "no-cache");
+
+    const cssHead = await fetch(`${base}/css/ai-integration.css`, { method: "HEAD" });
+    assert.equal(cssHead.status, 200);
+    assert.equal(cssHead.headers.get("cache-control"), "no-cache");
 
     const partial = await fetch(`${base}/assets/loading%20vid.mp4`, {
       headers: { Range: "bytes=0-1023" },
@@ -213,5 +228,43 @@ await (async () => {
   count++;
   console.log(`PASS ${count}. backend serves loading vid.mp4 with video/mp4 MIME and HTTP 206 Range`);
 })();
+
+// 7. Uiverse giant-bird-69 portrait outline loader (replacing old AnalyzingImage) + CSS safeguards
+check("Uiverse portrait outline loader CSS replaces old AnalyzingImage animations and CSS hides any icon on pose close button", () => {
+  const aiCss = read("css/ai-integration.css");
+  const v10Css = read("css/experience-v10.css");
+  assert.match(aiCss, /\.px-portrait-loader\s+path\s*\{[^}]*pxPortraitDashArray\s+4s\s+ease-in-out\s+infinite[^}]*pxPortraitDashOffset\s+4s\s+linear\s+infinite[^}]*animation-duration:\s*4s\s*!important/s);
+  assert.doesNotMatch(aiCss, /pxAnalyzingClip|pxAnalyzingBar|px-analyzing-image/);
+  assert.match(v10Css, /\.px-pose-note-close\s+\.px-icon\s*\{\s*display:\s*none;\s*\}/);
+});
+
+check("camera pose note close button and library new-album buttons opt out of duplicate auto-icons, and approve button drops redundant checkmark", () => {
+  const iconsJs = read("js/icons.js");
+  assert.match(iconsJs, /btn\.dataset\.noIcon\s*===\s*"true"/);
+
+  state.people = 2;
+  state.style = "Casual";
+  state.poseId = "duo-side";
+  state.camera.showPoseOverlay = true;
+  state.capturedPhoto = null;
+  const camHtml = CameraScreen();
+  assert.match(camHtml, /class="px-pose-note-close"[^>]*data-no-icon="true"/);
+
+  state.capturedPhoto = "data:image/jpeg;base64,AA==";
+  state.busy = false;
+  const resHtml = renderResult();
+  assert.match(resHtml, /data-action="approve"[^>]*>Lưu ảnh vào thư viện</);
+  assert.doesNotMatch(resHtml, /✓\s*Lưu ảnh vào thư viện/);
+
+  state.libraryLoading = false;
+  state.albums = [];
+  const libEmptyHtml = renderLibrary();
+  assert.match(libEmptyHtml, /data-action="back-home"[^>]*data-no-icon="true"[^>]*>\+\s*Tạo bộ ảnh mới</);
+
+  state.albums = [{ id: "a1", title: "Test", style: "Casual", people: 2, createdAt: Date.now(), photos: ["data:image/jpeg;base64,AA=="] }];
+  const libGridHtml = renderLibrary();
+  assert.match(libGridHtml, /data-action="back-home"[^>]*data-no-icon="true"[^>]*>\+\s*Bộ ảnh mới</);
+  state.albums = [];
+});
 
 console.log(`ALL ${count} REGRESSION CHECKS PASSED`);
