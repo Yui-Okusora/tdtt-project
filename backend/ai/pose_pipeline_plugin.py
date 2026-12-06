@@ -55,10 +55,17 @@ class PosePipelineConfig:
     rerank_model: str = os.getenv("RERANK_MODEL", "bge-reranker-v2-m3")
     router_admin_token: str | None = os.getenv("ROUTER_ADMIN_TOKEN") or None
     default_top_k: int = int(os.getenv("POSE_TOP_K", "5"))
-    similarity_pass_threshold: float = float(os.getenv("SIMILARITY_PASS_THRESHOLD", "70.0"))
+    upload_usability_min_score: float = float(os.getenv("UPLOAD_USABILITY_MIN_SCORE", "1.5"))
+    upload_validate_max_edge: int = max(256, min(768, int(os.getenv("UPLOAD_VALIDATE_MAX_EDGE", "512"))))
+    sys1_choice_min_prob: float = float(os.getenv("SYS1_CHOICE_MIN_PROB", "0.60"))
+    rag_max_cosine_distance: float = float(os.getenv("RAG_MAX_COSINE_DISTANCE", "0.65"))
+    rerank_min_score: float = float(os.getenv("RERANK_MIN_SCORE", "0.15"))
+    similarity_pass_threshold: float = float(os.getenv("SIMILARITY_PASS_THRESHOLD", "78.0"))
+    similarity_pose_min_threshold: float = float(os.getenv("SIMILARITY_POSE_MIN_THRESHOLD", "70.0"))
+    similarity_person_min_prob: float = float(os.getenv("SIMILARITY_PERSON_MIN_PROB", "0.65"))
     # D1-Omni image-token count depends on its tokenizer; retry smaller if the context overflows.
     similarity_max_edge: int = max(96, min(512, int(os.getenv("SIMILARITY_MODEL_MAX_EDGE", "512"))))
-    similarity_retry_edge: int = max(64, min(128, int(os.getenv("SIMILARITY_RETRY_MAX_EDGE", "128"))))
+    similarity_retry_edge: int = max(128, min(384, int(os.getenv("SIMILARITY_RETRY_MAX_EDGE", "256"))))
 
 
 config = PosePipelineConfig()
@@ -127,6 +134,10 @@ class CaptureSimilarityResponse(BaseModel):
     passed: bool
     threshold: float
     breakdown: SimilarityBreakdown
+    has_person: bool = True
+    subject_count_match: bool = True
+    gate_reason: str | None = None
+    reference_mode: str = "composite"
     raw_answers: dict[str, Any]
     timings_sec: dict[str, float]
 
@@ -304,8 +315,8 @@ def compute_target_size(img_bytes: bytes, max_edge: int = 1024) -> str:
 
 
 def _prepare_stage1_images(bg_bytes: bytes, subj_bytes: bytes) -> tuple[str, str, str, str]:
-    sys1_bg = base64.b64encode(normalize_to_jpeg_bytes(bg_bytes, quality=85, max_edge=128)).decode()
-    sys1_subj = base64.b64encode(normalize_to_jpeg_bytes(subj_bytes, quality=85, max_edge=128)).decode()
+    sys1_bg = base64.b64encode(normalize_to_jpeg_bytes(bg_bytes, quality=85, max_edge=384)).decode()
+    sys1_subj = base64.b64encode(normalize_to_jpeg_bytes(subj_bytes, quality=85, max_edge=384)).decode()
     vlm_bg = base64.b64encode(normalize_to_jpeg_bytes(bg_bytes, quality=90, max_edge=768)).decode()
     vlm_subj = base64.b64encode(normalize_to_jpeg_bytes(subj_bytes, quality=90, max_edge=768)).decode()
     return sys1_bg, sys1_subj, vlm_bg, vlm_subj
@@ -398,7 +409,11 @@ def build_qwen_prompt(analysis: dict, pose_json: dict, target_style: str | None 
     )
 
     hands_occupied = bool(
-        re.search(r"\b(pocket|pockets|crossed|clasped|behind back|leaning)\b", pose_text_raw, re.I)
+        re.search(
+            r"\b(?:hands?\s+(?:in|inside)\s+pockets?|arms?\s+crossed|hands?\s+(?:clasped|behind\s+back|on\s+hips?)|clasped\s+hands|holding\s+hands)\b",
+            pose_text_raw,
+            re.I,
+        )
     )
     cleaned_subjects = [
         re.sub(r",?\s*\b(?:holding|carrying)\b[^,;.]*", "", desc, flags=re.I).strip(" ,")
@@ -425,40 +440,54 @@ def build_qwen_prompt(analysis: dict, pose_json: dict, target_style: str | None 
     pose_support = (pose_json.get("support") or "ground").lower()
     placement_hint = (analysis.get("placement_hint") or "").strip().rstrip(".")
 
-    support_keywords = {
-        "seated": ("seat", "seated", "sitting", "sofa", "couch", "chair", "bench", "stool"),
-        "lying": ("lying", "lie", "bed", "reclining", "mattress"),
-        "leaning": ("lean", "leaning", "wall", "railing", "counter", "pillar"),
-        "ground": ("stand", "standing", "floor", "ground", "walk", "walking"),
+    posture_verbs = {
+        "seated": ("seat", "seated", "sitting", "sit"),
+        "lying": ("lying", "lie", "reclining", "recline"),
+        "leaning": ("lean", "leaning"),
+        "ground": ("stand", "standing", "walk", "walking"),
+        "airborne": ("jump", "jumping", "airborne", "leap", "leaping", "mid-air", "floating"),
     }
     hint_lower = placement_hint.lower()
     conflicting_keywords = [
         kw
-        for sup, kws in support_keywords.items()
+        for sup, kws in posture_verbs.items()
         if sup != pose_support
         for kw in kws
     ]
     has_conflict = any(re.search(rf"\b{re.escape(kw)}\b", hint_lower) for kw in conflicting_keywords)
     hint_suffix = f" ({placement_hint})" if (placement_hint and not has_conflict) else ""
 
+    subject_count = len(cleaned_subjects)
+    subject_ref = "the subject" if subject_count == 1 else f"all {subject_count} subjects"
+    count_clause = (
+        f" Include all {subject_count} subjects clearly without omitting or merging anyone."
+        if subject_count > 1
+        else ""
+    )
+
     if pose_support == "seated":
         placement_clause = (
-            f"Seat the subject naturally on the existing seating in Picture 1{hint_suffix} "
+            f"Seat {subject_ref} naturally on the existing seating in Picture 1{hint_suffix} "
             f"with realistic cushion compression and contact shadows."
         )
     elif pose_support == "lying":
         placement_clause = (
-            f"Position the subject lying naturally on the existing surface in Picture 1{hint_suffix} "
+            f"Position {subject_ref} lying naturally on the existing surface in Picture 1{hint_suffix} "
             f"with realistic contact shadows."
         )
     elif pose_support == "leaning":
         placement_clause = (
-            f"Position the subject leaning naturally against an existing surface in Picture 1{hint_suffix} "
+            f"Position {subject_ref} leaning naturally against an existing surface in Picture 1{hint_suffix} "
             f"with realistic contact shadows."
+        )
+    elif pose_support == "airborne":
+        placement_clause = (
+            f"Position {subject_ref} mid-air in a natural jumping/airborne posture above the open floor in Picture 1{hint_suffix} "
+            f"with realistic cast shadows on the ground below."
         )
     else:
         placement_clause = (
-            f"Place the subject standing naturally on the open floor in Picture 1{hint_suffix} "
+            f"Place {subject_ref} standing naturally on the open floor in Picture 1{hint_suffix} "
             f"without standing on or altering furniture."
         )
 
@@ -470,7 +499,7 @@ def build_qwen_prompt(analysis: dict, pose_json: dict, target_style: str | None 
         f"Transfer ONLY the body posture and limb positions from Picture 3 "
         f"(framing: {shot_label}, camera angle: {angle_label}; {pose_block}), "
         f"ignoring Picture 3's clothing, hair, shoes, props, and background.{style_clause} "
-        f"Strictly preserve Picture 2's exact identity, face, hair, outfit, footwear, and headwear. "
+        f"Strictly preserve Picture 2's exact identity, face, hair, outfit, footwear, and headwear.{count_clause} "
         f"{placement_clause} Match lighting, shadows, scale, and perspective."
     )
 
@@ -570,10 +599,10 @@ async def validate_inputs(client: httpx.AsyncClient, bg_b64: str, subj_b64: str)
     answers = res.json().get("answers", {})
 
     if (
-        answers.get("bg_valid", {}).get("choice") == "no"
-        or answers.get("subj_valid", {}).get("choice") == "no"
-        or answers.get("bg_usability", {}).get("score", 2.0) < 1.0
-        or answers.get("subject_usability", {}).get("score", 2.0) < 1.0
+        not _choice_matches(answers.get("bg_valid"), "yes", config.sys1_choice_min_prob)
+        or not _choice_matches(answers.get("subj_valid"), "yes", config.sys1_choice_min_prob)
+        or _extract_expected_score(answers.get("bg_usability"), default=0.0) < config.upload_usability_min_score
+        or _extract_expected_score(answers.get("subject_usability"), default=0.0) < config.upload_usability_min_score
     ):
         raise HTTPException(
             status_code=422,
@@ -612,7 +641,7 @@ async def analyze_scene_and_subjects(
                             "- bg_angle (string)\n"
                             "- available_supports (list chosen ONLY from: seated, ground, leaning, lying, airborne. "
                             "CRITICAL: Include 'seated' if a sofa, couch, chair, or bench is visible; "
-                            "include 'ground' ONLY if clear, unobstructed floor space is visible for standing—do NOT list 'ground' if furniture such as a sofa occupies the foreground)\n"
+                            "include 'ground' whenever clear floor or ground space is visible for standing (even if furniture such as a sofa is also in the room)—omit 'ground' ONLY if furniture fills the entire standing area)\n"
                             "- available_props (list of visible furniture/objects such as: sofa, chair, table, stairs, wall, railing, bed)\n"
                             "- placement_hint (short phrase stating exact safe placement in Image 1, e.g., 'seated on the white sofa in the foreground' or 'standing on the open floor on the left')\n"
                             "- subject_count (int 1-4)\n"
@@ -621,7 +650,15 @@ async def analyze_scene_and_subjects(
                             + extra_clause
                         ),
                     },
+                    {
+                        "type": "text",
+                        "text": "Image 1 (background scene ONLY — describe bg_desc, bg_angle, available_supports, available_props, and placement_hint from this image):",
+                    },
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{bg_b64}"}},
+                    {
+                        "type": "text",
+                        "text": "Image 2 (subject reference ONLY — determine subject_count and subject_descs from this image):",
+                    },
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{subj_b64}"}},
                 ],
             }
@@ -694,7 +731,7 @@ async def retrieve_ranked_poses(
         async with conn.cursor() as cur:
             await cur.execute(
                 """
-                SELECT filename, image_path, raw_json
+                SELECT filename, image_path, raw_json, (embedding <=> %s) AS distance
                 FROM pose_templates
                 WHERE valid = TRUE
                   AND count = %s
@@ -703,38 +740,58 @@ async def retrieve_ranked_poses(
                 ORDER BY embedding <=> %s
                 LIMIT %s;
                 """,
-                (subj_count, supports, props, query_vec, limit),
+                (query_vec, subj_count, supports, props, query_vec, limit),
             )
             rows = await cur.fetchall()
 
             if not rows:
                 await cur.execute(
                     """
-                    SELECT filename, image_path, raw_json
+                    SELECT filename, image_path, raw_json, (embedding <=> %s) AS distance
                     FROM pose_templates
-                    WHERE valid = TRUE AND count = %s AND prop IS NULL
+                    WHERE valid = TRUE AND count = %s AND support = ANY(%s) AND prop IS NULL
                     ORDER BY embedding <=> %s
                     LIMIT %s;
                     """,
-                    (subj_count, query_vec, limit),
+                    (query_vec, subj_count, supports, query_vec, limit),
                 )
                 rows = await cur.fetchall()
 
             if not rows:
                 await cur.execute(
                     """
-                    SELECT filename, image_path, raw_json
+                    SELECT filename, image_path, raw_json, (embedding <=> %s) AS distance
+                    FROM pose_templates
+                    WHERE valid = TRUE AND count = %s AND prop IS NULL
+                    ORDER BY embedding <=> %s
+                    LIMIT %s;
+                    """,
+                    (query_vec, subj_count, query_vec, limit),
+                )
+                rows = await cur.fetchall()
+
+            if not rows:
+                await cur.execute(
+                    """
+                    SELECT filename, image_path, raw_json, (embedding <=> %s) AS distance
                     FROM pose_templates
                     WHERE valid = TRUE AND count = %s
                     ORDER BY embedding <=> %s
                     LIMIT %s;
                     """,
-                    (subj_count, query_vec, limit),
+                    (query_vec, subj_count, query_vec, limit),
                 )
                 rows = await cur.fetchall()
 
     if not rows:
         raise HTTPException(status_code=404, detail="No matching pose templates found in database.")
+
+    filtered_rows = [
+        r for r in rows
+        if r[3] is None or float(r[3]) <= config.rag_max_cosine_distance
+    ]
+    if filtered_rows:
+        rows = filtered_rows
 
     candidates = [
         {
@@ -750,6 +807,8 @@ async def retrieve_ranked_poses(
         return candidates
 
     docs = [
+        f"support: {c['metadata'].get('support', 'ground')}, "
+        f"prop: {c['metadata'].get('prop') or 'none'}, "
         f"{c['metadata'].get('shot')}, {c['metadata'].get('angle')}, "
         f"tags: {', '.join(c['metadata'].get('tags', [])[:6])}. "
         f"{c['metadata'].get('group_prompt') or ''} {' '.join(c['metadata'].get('poses', []))}"
@@ -771,7 +830,11 @@ async def retrieve_ranked_poses(
                     scored.append(cand)
             if scored:
                 scored.sort(key=lambda x: x["relevance_score"] or 0.0, reverse=True)
-                return scored
+                above_min = [
+                    c for c in scored
+                    if c["relevance_score"] is None or float(c["relevance_score"]) >= config.rerank_min_score
+                ]
+                return above_min if above_min else scored[:1]
     except Exception as exc:
         print(f"[PosePlugin Warn] Reranker error ({exc}), keeping pgvector order.", flush=True)
 
@@ -950,8 +1013,10 @@ async def run_stage2_preview(
 # ==============================================================================
 
 
-def _extract_expected_pct(answer_obj: dict[str, Any], max_score: float = 3.0) -> float:
-    """Converts System-1 discrete score probabilities into a smooth 0-100 percentage."""
+def _extract_expected_score(answer_obj: dict[str, Any] | None, default: float = 0.0) -> float:
+    """Computes expected score from System-1 probabilities or falls back to discrete score."""
+    if not isinstance(answer_obj, dict) or not answer_obj:
+        return default
     probs = answer_obj.get("probabilities")
     if isinstance(probs, dict) and probs:
         expected = 0.0
@@ -965,19 +1030,53 @@ def _extract_expected_pct(answer_obj: dict[str, Any], max_score: float = 3.0) ->
             except (TypeError, ValueError):
                 continue
         if total_p > 0:
-            return round(max(0.0, min(100.0, ((expected / total_p) / max_score) * 100.0)), 1)
+            return expected / total_p
 
-    raw_score = float(answer_obj.get("score", 0.0))
-    return round(max(0.0, min(100.0, (raw_score / max_score) * 100.0)), 1)
+    try:
+        return float(answer_obj["score"])
+    except (KeyError, TypeError, ValueError):
+        return default
+
+
+def _extract_expected_pct(answer_obj: dict[str, Any] | None, max_score: float = 3.0) -> float:
+    """Converts System-1 discrete score probabilities into a smooth 0-100 percentage."""
+    expected = _extract_expected_score(answer_obj, default=0.0)
+    return round(max(0.0, min(100.0, (expected / max_score) * 100.0)), 1)
+
+
+def _choice_matches(
+    answer_obj: dict[str, Any] | None,
+    expected: str = "yes",
+    min_prob: float = 0.60,
+) -> bool:
+    """Fail-closed choice check requiring exact label match and optional probability confidence."""
+    if not isinstance(answer_obj, dict) or not answer_obj:
+        return False
+    choice = str(answer_obj.get("choice", "")).strip().lower()
+    if choice != expected.lower():
+        return False
+    probs = answer_obj.get("probabilities")
+    if isinstance(probs, dict) and probs:
+        normalized = {str(k).strip().lower(): p for k, p in probs.items()}
+        if expected.lower() in normalized:
+            try:
+                return float(normalized[expected.lower()]) >= min_prob
+            except (TypeError, ValueError):
+                return False
+    return True
 
 
 async def evaluate_capture_similarity(
     preview_bytes: bytes,
     captured_bytes: bytes,
+    expected_people: int | None = None,
+    reference_mode: str = "composite",
 ) -> CaptureSimilarityResponse:
     """Uses d1-omni-2b (/v1/systemone) to score similarity between preview and captured photo."""
     if not preview_bytes or not captured_bytes:
         raise HTTPException(status_code=422, detail="Both preview_image and captured_image are required.")
+
+    mode = "pose_template" if str(reference_mode or "").strip().lower() == "pose_template" else "composite"
 
     t_total = time.perf_counter()
     client = get_http_client()
@@ -989,13 +1088,26 @@ async def evaluate_capture_similarity(
     )
     preprocess_sec = round(time.perf_counter() - t0, 3)
 
+    img1_label = (
+        "Image 1 (target pose template — focus on human posture and framing, ignore its studio background):"
+        if mode == "pose_template"
+        else "Image 1 (target AI preview composite showing the expected person and pose in the scene):"
+    )
+    count_instruction = (
+        f"Look ONLY at Image 2. Are there EXACTLY {expected_people} real human "
+        f"{'person' if expected_people == 1 else 'people'} clearly visible in Image 2?"
+        if expected_people is not None
+        else "Compare the number of visible real people in Image 2 against Image 1. "
+        "Does Image 2 contain the SAME number of people as Image 1 (not an empty scene and not missing/extra people)?"
+    )
+
     payload = {
         "model": config.sys1_model,
         "state": [
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": "Image 1 (target AI preview composite):"},
+                    {"type": "text", "text": img1_label},
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{prev_b64}"}},
                     {"type": "text", "text": "Image 2 (user captured photograph):"},
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{cap_b64}"}},
@@ -1003,11 +1115,33 @@ async def evaluate_capture_similarity(
             }
         ],
         "questions": {
+            "has_person_in_captured": {
+                "type": "choice",
+                "instructions": (
+                    "Look ONLY at Image 2 (the user captured photograph). Ignore Image 1 completely. "
+                    "Is at least one real human person clearly visible in Image 2 (not an empty backdrop, room, or scenery)?"
+                ),
+                "criteria": {
+                    "yes": "At least one real person is clearly visible in Image 2",
+                    "no": "Empty scene/background with no visible person in Image 2",
+                },
+            },
+            "subject_count_match": {
+                "type": "choice",
+                "instructions": count_instruction,
+                "criteria": {
+                    "yes": "Exact same number of real people visible in Image 2",
+                    "no": "No person visible, fewer people, or more people than expected",
+                },
+            },
             "pose_alignment": {
                 "type": "score",
-                "instructions": "Rate how closely the person's body posture, head angle, and arm/leg positions in Image 2 match Image 1.",
+                "instructions": (
+                    "Compare ONLY human body posture, head angle, and arm/leg positions in Image 2 against Image 1. "
+                    "Ignore background similarity. If no person is visible in Image 2, you MUST score 0."
+                ),
                 "criteria": [
-                    "Completely different pose or posture",
+                    "No person visible in Image 2, or completely different pose/posture",
                     "Roughly similar stance but major limb or head differences",
                     "Good pose match with minor arm, hand, or head angle differences",
                     "Near-identical body posture, limb positions, and head orientation",
@@ -1015,17 +1149,24 @@ async def evaluate_capture_similarity(
             },
             "framing_and_angle": {
                 "type": "score",
-                "instructions": "Rate how closely the camera angle, shot distance, and subject placement in frame in Image 2 match Image 1.",
+                "instructions": (
+                    "Rate how closely the camera angle, shot distance, and the PERSON'S placement and scale in frame in Image 2 match Image 1. "
+                    "If no person is visible in Image 2, you MUST score 0."
+                ),
                 "criteria": [
-                    "Completely different framing, distance, or camera angle",
-                    "Noticeably different crop or subject position",
+                    "No person visible in Image 2, or completely different framing/camera angle",
+                    "Noticeably different crop, scale, or subject position",
                     "Similar framing and angle with minor offset",
                     "Matching camera angle, shot framing, and subject placement",
                 ],
             },
             "scene_and_background": {
                 "type": "score",
-                "instructions": "Rate how closely the background environment, furniture interaction, and lighting in Image 2 match Image 1.",
+                "instructions": (
+                    "Rate how closely the background environment, furniture interaction, and lighting in Image 2 match Image 1."
+                    if mode == "composite"
+                    else "Rate how well the lighting clarity and environment setup in Image 2 support the pose shown in Image 1 (do not penalize different studio backdrops)."
+                ),
                 "criteria": [
                     "Different location or background setting",
                     "Same general area but noticeably different angle or lighting",
@@ -1035,9 +1176,12 @@ async def evaluate_capture_similarity(
             },
             "overall_visual_match": {
                 "type": "score",
-                "instructions": "Rate the overall visual similarity between Image 2 (captured photo) and Image 1 (preview composite).",
+                "instructions": (
+                    "Rate the overall human-and-pose visual match between Image 2 and Image 1. "
+                    "A matching empty background without a person MUST score 0."
+                ),
                 "criteria": [
-                    "Very low overall similarity",
+                    "No person visible in Image 2, or very low overall similarity",
                     "Low to moderate similarity",
                     "Strong overall similarity with minor differences",
                     "Extremely high overall similarity",
@@ -1062,20 +1206,57 @@ async def evaluate_capture_similarity(
     inference_sec = round(time.perf_counter() - t0, 3)
 
     answers = res.json().get("answers", {})
-    pose_pct = _extract_expected_pct(answers.get("pose_alignment", {}))
-    framing_pct = _extract_expected_pct(answers.get("framing_and_angle", {}))
-    scene_pct = _extract_expected_pct(answers.get("scene_and_background", {}))
-    overall_pct = _extract_expected_pct(answers.get("overall_visual_match", {}))
-
-    # Weighted composite similarity (pose 45%, framing 20%, scene 15%, overall 20%)
-    weighted_score = round(
-        (0.45 * pose_pct) + (0.20 * framing_pct) + (0.15 * scene_pct) + (0.20 * overall_pct),
-        1,
+    has_person = _choice_matches(
+        answers.get("has_person_in_captured"),
+        expected="yes",
+        min_prob=config.similarity_person_min_prob,
     )
+    subject_count_match = has_person and _choice_matches(
+        answers.get("subject_count_match"),
+        expected="yes",
+        min_prob=config.sys1_choice_min_prob,
+    )
+
+    pose_pct = _extract_expected_pct(answers.get("pose_alignment"))
+    framing_pct = _extract_expected_pct(answers.get("framing_and_angle"))
+    scene_pct = _extract_expected_pct(answers.get("scene_and_background"))
+    overall_pct = _extract_expected_pct(answers.get("overall_visual_match"))
+
+    gate_reason: str | None = None
+    if not has_person:
+        pose_pct = 0.0
+        framing_pct = 0.0
+        overall_pct = 0.0
+        weighted_score = round(0.10 * scene_pct, 1) if mode == "composite" else 0.0
+        passed = False
+        gate_reason = "no_person_detected"
+    elif not subject_count_match:
+        pose_pct = min(pose_pct, 35.0)
+        if mode == "pose_template":
+            raw_weighted = (0.65 * pose_pct) + (0.25 * framing_pct) + (0.10 * overall_pct)
+        else:
+            raw_weighted = (0.55 * pose_pct) + (0.20 * framing_pct) + (0.10 * scene_pct) + (0.15 * overall_pct)
+        weighted_score = round(min(raw_weighted, 45.0), 1)
+        passed = False
+        gate_reason = "subject_count_mismatch"
+    else:
+        if mode == "pose_template":
+            weighted_score = round((0.65 * pose_pct) + (0.25 * framing_pct) + (0.10 * overall_pct), 1)
+        else:
+            weighted_score = round(
+                (0.55 * pose_pct) + (0.20 * framing_pct) + (0.10 * scene_pct) + (0.15 * overall_pct),
+                1,
+            )
+        passed = (
+            weighted_score >= config.similarity_pass_threshold
+            and pose_pct >= config.similarity_pose_min_threshold
+        )
+        if not passed and weighted_score >= config.similarity_pass_threshold:
+            gate_reason = "pose_below_minimum"
 
     return CaptureSimilarityResponse(
         similarity_score=weighted_score,
-        passed=weighted_score >= config.similarity_pass_threshold,
+        passed=passed,
         threshold=config.similarity_pass_threshold,
         breakdown=SimilarityBreakdown(
             pose_alignment=pose_pct,
@@ -1083,6 +1264,10 @@ async def evaluate_capture_similarity(
             scene_and_background=scene_pct,
             overall_visual_match=overall_pct,
         ),
+        has_person=has_person,
+        subject_count_match=subject_count_match,
+        gate_reason=gate_reason,
+        reference_mode=mode,
         raw_answers=answers,
         timings_sec={
             "preprocess": preprocess_sec,
@@ -1119,7 +1304,9 @@ async def validate_upload_endpoint(
     client = get_http_client()
     await ensure_model_ready(client, config.sys1_model)
     img_b64 = await asyncio.to_thread(
-        lambda: base64.b64encode(normalize_to_jpeg_bytes(img_bytes, quality=80, max_edge=384)).decode()
+        lambda: base64.b64encode(
+            normalize_to_jpeg_bytes(img_bytes, quality=85, max_edge=config.upload_validate_max_edge)
+        ).decode()
     )
     questions = {
         "valid": {"type": "choice", "instructions": "Is this a readable, clear, real photograph?",
@@ -1129,8 +1316,9 @@ async def validate_upload_endpoint(
     }
     if kind == "background":
         questions["has_people"] = {
-            "type": "choice", "instructions": "Is ANY person or human body visible anywhere in this background?",
-            "criteria": {"yes": "One or more people visible", "no": "No people at all"},
+            "type": "choice",
+            "instructions": "Is ANY real person (not a painting, poster, mannequin, statue, reflection, or tiny distant passerby) visible in the foreground or midground of this background?",
+            "criteria": {"yes": "Real person visible in foreground or midground", "no": "No real person in foreground or midground"},
         }
     else:
         questions["people_count_match"] = {
@@ -1140,8 +1328,8 @@ async def validate_upload_endpoint(
         }
         questions["full_body_visible"] = {
             "type": "choice",
-            "instructions": "For EVERY person, is the complete body visible from top of head to both feet, without cropping or occlusion?",
-            "criteria": {"yes": "Every person fully visible head to feet", "no": "At least one person cropped or obscured"},
+            "instructions": "For EVERY person, is their body clearly visible from head to at least lower legs/feet without major torso or head cropping (minor foot obstruction by grass, long dress, or bottom edge is acceptable)?",
+            "criteria": {"yes": "Every person clearly visible from head to lower legs/feet", "no": "At least one person has head, torso, or legs heavily cropped or occluded"},
         }
 
     payload = {
@@ -1155,19 +1343,16 @@ async def validate_upload_endpoint(
     answers = res.json().get("answers") or {}
 
     def yes(key: str) -> bool:
-        return str((answers.get(key) or {}).get("choice", "")).lower() == "yes"
+        return _choice_matches(answers.get(key), expected="yes", min_prob=config.sys1_choice_min_prob)
 
-    try:
-        score = float((answers.get("usability") or {}).get("score"))
-    except (TypeError, ValueError):
-        score = 0.0  # Missing/unknown results must never produce a false positive.
+    score = round(_extract_expected_score(answers.get("usability"), default=0.0), 2)
     issues: list[str] = []
     if not yes("valid"):
         issues.append("AI không thể xác nhận ảnh rõ nét và hợp lệ.")
-    if score < 1.0:
+    if score < config.upload_usability_min_score:
         issues.append("Ảnh quá mờ, tối hoặc khó sử dụng.")
     if kind == "background":
-        if not ((answers.get("has_people") or {}).get("choice") == "no"):
+        if not _choice_matches(answers.get("has_people"), expected="no", min_prob=config.sys1_choice_min_prob):
             issues.append("Ảnh nền có người hoặc AI không thể xác nhận nền trống.")
     else:
         if not yes("people_count_match"):
@@ -1237,13 +1422,19 @@ async def stage2_preview_endpoint(
 async def stage3_similarity_endpoint(
     preview_image: UploadFile = File(...),
     captured_image: UploadFile = File(...),
+    expected_people: int | None = Form(None),
+    reference_mode: str = Form("composite"),
 ):
     """Stage 3: Score similarity (0-100%) between the generated preview and user's captured photo."""
+    if expected_people is not None and not (1 <= expected_people <= 4):
+        raise HTTPException(status_code=422, detail="expected_people must be between 1 and 4.")
     preview_bytes = await preview_image.read()
     captured_bytes = await captured_image.read()
     return await evaluate_capture_similarity(
         preview_bytes=preview_bytes,
         captured_bytes=captured_bytes,
+        expected_people=expected_people,
+        reference_mode=reference_mode,
     )
 
 
@@ -1262,7 +1453,14 @@ async def ai_health_endpoint():
             "embed": config.embed_model,
             "rerank": config.rerank_model,
         },
+        "upload_usability_min_score": config.upload_usability_min_score,
+        "upload_validate_max_edge": config.upload_validate_max_edge,
+        "sys1_choice_min_prob": config.sys1_choice_min_prob,
+        "rag_max_cosine_distance": config.rag_max_cosine_distance,
+        "rerank_min_score": config.rerank_min_score,
         "similarity_pass_threshold": config.similarity_pass_threshold,
+        "similarity_pose_min_threshold": config.similarity_pose_min_threshold,
+        "similarity_person_min_prob": config.similarity_person_min_prob,
         "model_warmup": {"status": "on-demand", "models": dict(_model_readiness_state)},
         "similarity_max_edge": config.similarity_max_edge,
         "similarity_retry_edge": config.similarity_retry_edge,

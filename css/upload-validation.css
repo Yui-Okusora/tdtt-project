@@ -2,7 +2,32 @@
 .px-demo-photo-art {
   position: relative;
 }
+.px-upload-analyzing-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--px-surface, #fff) 44%, transparent);
+  backdrop-filter: blur(3px);
+  pointer-events: none;
+}
+.px-upload-analyzing-badge {
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  border-radius: 18px;
+  background: var(--px-surface, #fff);
+  border: 1px solid color-mix(in srgb, var(--px-brand, #8c2044) 24%, transparent);
+  box-shadow: 0 10px 26px rgba(34, 18, 28, 0.14);
+}
+.px-analyzing-upload-art {
+  width: 52px;
+  height: 52px;
+  --loading-ui-analyzing-image-background: var(--px-surface, #fff);
+}
 .px-demo-image-tag {
+  z-index: 3;
   position: absolute;
   bottom: 10px;
   left: 10px;
@@ -28,6 +53,12 @@
   background: #ffe9e8;
   color: #a32c37;
 }
+.px-demo-image-tag-loading {
+  background: color-mix(in srgb, var(--px-surface, #fff) 92%, var(--px-surface-alt, #f7eef1));
+  color: var(--px-brand, #8c2044);
+  border: 1px solid color-mix(in srgb, var(--px-brand, #8c2044) 28%, transparent);
+  backdrop-filter: blur(8px);
+}
 .px-demo-result {
   padding: 13px 14px;
   margin-top: 14px;
@@ -48,6 +79,36 @@
   background: #fff0ee;
   color: #992b35;
   border: 1px solid #f2c5c7;
+}
+.px-demo-result-loading {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  gap: 8px;
+  background: var(--px-surface-alt, #f7eef1);
+  color: var(--px-ink, #2a1921);
+  border: 1px solid color-mix(in srgb, var(--px-brand, #8c2044) 28%, transparent);
+  animation: pxAiCardPulse 1.8s ease-in-out infinite;
+}
+.px-demo-result-loading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--px-surface, #fff) 45%, transparent) 50%,
+    transparent 100%
+  );
+  animation: pxAiShimmerSweep 1.6s ease-in-out infinite;
+}
+.px-demo-result-loading .px-demo-result-heading .mini-badge {
+  margin-left: auto;
+}
+.px-demo-result-loading p {
+  margin: 0;
 }
 .px-demo-result-heading {
   display: flex;
@@ -97,6 +158,19 @@
 .px-demo-summary.is-valid {
   background: #e7f7ec;
   color: #155d35;
+}
+.px-demo-summary.is-loading {
+  background: var(--px-surface-alt, #f7eef1);
+  color: var(--px-brand, #8c2044);
+  border: 1px solid color-mix(in srgb, var(--px-brand, #8c2044) 28%, transparent);
+  animation: pxAiCardPulse 1.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .px-demo-result-loading,
+  .px-demo-result-loading::after,
+  .px-demo-summary.is-loading {
+    animation: none;
+  }
 }
 @media (max-width: 720px) {
   .px-demo-result {

@@ -245,6 +245,7 @@
     height: 240px;
   }
   .modal-image-grid img {
-    height: 170px;
+    height: auto;
+    max-height: 55dvh;
   }
 }

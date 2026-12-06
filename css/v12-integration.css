@@ -76,13 +76,28 @@
   margin: 5px 0;
   font-size: 12px;
 }
-/* v10 two-column theme tiles — one vertical modal scroll, no nested scrollbars. */
+/* v10 two-column theme tiles — flex header/scroll-body/sticky-footer, no content bleeding under Close bar. */
 .modal.appearance-modal {
   width: min(760px, 96vw);
   max-width: 760px;
   max-height: calc(100dvh - 28px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.appearance-modal .modal-head {
+  flex: none;
+  margin-bottom: 0;
+  padding: 20px 22px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--px-hairline) 65%, transparent);
+}
+.appearance-modal .px-appearance-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  padding: 16px 22px 18px;
 }
 .px-appearance-editor {
   display: grid;
@@ -205,10 +220,11 @@
   cursor: not-allowed;
 }
 .appearance-modal .modal-actionbar {
-  position: sticky;
-  bottom: 0;
+  flex: none;
   background: var(--px-surface);
-  padding: 12px 0 2px;
+  margin-top: 0;
+  padding: 14px 22px 18px;
+  border-top: 1px solid color-mix(in srgb, var(--px-hairline) 75%, transparent);
   z-index: 2;
 }
 /* Desktop carousel — 6 poses, exactly 3 cards per view with two scroll-snap pages. */

@@ -5,6 +5,7 @@ import { safe } from "../ui.js";
 import { iconMarkup } from "../icons.js";
 import { BaseCard, PrimaryButton, TextButton } from "./primitives.js";
 import { evaluateUploadPhoto } from "../services/input-photo-validation.js";
+import { AnalyzingImageLoader } from "./LoadingIndicators.js";
 
 function stageProgress() {
   const labels = ["Số người", "Phong cách", "Ảnh đầu vào"];
@@ -58,10 +59,15 @@ function uploadTile(kind, label, hint, img) {
     : ["invalid", "unchecked"].includes(result.status)
       ? "camera-off"
       : "cloud-upload";
+  const isLoading = result.status === "loading";
+  const tagIcon = isLoading
+    ? `<span class="px-ai-pulse-dot" aria-hidden="true"></span>`
+    : iconMarkup(icon);
   return `<section class="px-upload-tile px-demo-tile px-demo-${result.status} ${state.isUploading[kind] ? "is-loading" : ""}" aria-label="${safe(label)}">
     <div class="px-upload-art px-demo-photo-art">
       ${img ? `<img src="${img}" alt="Ảnh vừa tải lên: ${safe(label)}"/>` : `${iconMarkup("cloud-upload")}<span>JPG · PNG · WebP · ảnh thiết bị hỗ trợ</span>`}
-      ${display ? `<span class="px-demo-image-tag px-demo-image-tag-${result.status}">${iconMarkup(icon)} ${safe(result.title)}</span>` : ""}
+      ${isLoading ? `<div class="px-upload-analyzing-overlay"><div class="px-upload-analyzing-badge">${AnalyzingImageLoader({ className: "px-analyzing-upload-art", label: `AI đang phân tích ${label}` })}</div></div>` : ""}
+      ${display ? `<span class="px-demo-image-tag px-demo-image-tag-${result.status}">${tagIcon} ${safe(result.title)}</span>` : ""}
     </div>
     <div class="px-upload-content"><div><strong>${safe(label)}</strong><p>${img ? "Đã tải ảnh · Có thể thay ảnh" : safe(hint)}</p></div></div>
     <div class="px-upload-buttons">
@@ -69,10 +75,11 @@ function uploadTile(kind, label, hint, img) {
       <button type="button" data-action="camera-input" data-kind="${kind}">${iconMarkup("camera")}Chụp ảnh</button>
       ${state.aiValidation[kind]?.serviceError ? `<button type="button" data-action="retry-input-validation" data-kind="${kind}">${iconMarkup("refresh-cw")}Thử kiểm tra lại</button>` : ""}
     </div>
-    <div class="px-demo-result px-demo-result-${result.status}" role="status" aria-live="polite">
-      <div class="px-demo-result-heading">${iconMarkup(icon)}<strong>${safe(result.title)}</strong></div>
+    <div class="px-demo-result px-demo-result-${result.status}" role="status" aria-live="polite" ${isLoading ? 'aria-busy="true"' : ""}>
+      <div class="px-demo-result-heading">${tagIcon}<strong>${safe(result.title)}</strong>${isLoading ? `<span class="mini-badge px-ai-badge-pulse">SYSTEM-1</span>` : ""}</div>
       <p>${safe(result.detail)}</p>
       ${result.instruction ? `<p class="px-demo-fix">${safe(result.instruction)}</p>` : ""}
+      ${isLoading ? `<div class="px-ai-shimmer-track" aria-hidden="true"><span></span></div>` : ""}
     </div>
   </section>`;
 }
@@ -97,7 +104,7 @@ function uploadStep() {
       <p class="px-stage-hint">Background cần không có người; ảnh nhóm cần đầy đủ toàn thân và đúng số người.</p>
       <div class="px-upload-grid">${uploadTile("background", "Ảnh background", "Ảnh phông nền, không có người", state.backgroundPhoto)}
         ${uploadTile("group", "Ảnh của nhóm", `Ảnh toàn thân đủ ${state.people} người`, state.groupPhoto)}</div>
-      <div class="px-demo-summary ${ready ? "is-valid" : ""}" role="status" aria-live="polite">${iconMarkup(ready ? "checkbox" : "sparkles")}<span>${safe(message)}</span></div>
+      <div class="px-demo-summary ${ready ? "is-valid" : loading ? "is-loading" : ""}" role="status" aria-live="polite" ${loading ? 'aria-busy="true"' : ""}>${loading ? `<span class="px-ai-pulse-dot" aria-hidden="true"></span>` : iconMarkup(ready ? "checkbox" : "sparkles")}<span>${safe(message)}</span></div>
       
       <div class="px-upload-note"><span>JPG/PNG/WebP/AVIF · tối đa 10 MB · cạnh ngắn tối thiểu 480px. Kết quả nội dung do AI đánh giá, không phải mô phỏng.</span></div>
       <div class="px-stage-footer">${TextButton({ label: "Quay lại", action: "wizard-back" })}${PrimaryButton({ label: state.analyzing ? "AI đang phân tích…" : "Gợi ý tư thế", action: "request-suggestions", icon: "sparkles", disabled: !ready || state.analyzing || state.isUploading.background || state.isUploading.group })}</div>

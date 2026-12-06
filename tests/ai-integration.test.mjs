@@ -7,6 +7,7 @@ import {
   fetchPoseCandidates,
   previewPose,
   evaluateCaptureSimilarity,
+  normalizeSimilarityResult,
   checkAiHealth,
   API_CONFIG,
 } from "../js/services/ai.js";
@@ -32,6 +33,7 @@ async function startTestServers() {
       url: req.url,
       contentType: req.headers["content-type"] || "",
       bodyLen: rawBody.length,
+      body: rawBody.toString("latin1"),
     });
 
     if (req.url === "/api/v1/health" && req.method === "GET") {
@@ -100,7 +102,10 @@ async function startTestServers() {
         JSON.stringify({
           similarity_score: 84.5,
           passed: true,
-          threshold: 70.0,
+          threshold: 78.0,
+          has_person: true,
+          subject_count_match: true,
+          gate_reason: null,
           breakdown: {
             pose_alignment: 86.0,
             framing_and_angle: 82.0,
@@ -219,9 +224,14 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
   const stage3 = await evaluateCaptureSimilarity({
     previewImage: stage2.imageUrl,
     capturedImage: state.capturedPhoto,
+    expectedPeople: 2,
+    referenceMode: "composite",
   });
   assert.equal(stage3.similarity_score, 84.5);
   assert.equal(stage3.passed, true);
+  assert.equal(stage3.threshold, 78);
+  assert.match(srv.received.at(-1).body, /name="expected_people"[\r\n]+2/);
+  assert.match(srv.received.at(-1).body, /name="reference_mode"[\r\n]+composite/);
 
   state.similarityResult = stage3;
   const resultHtml = renderResult();
@@ -281,4 +291,77 @@ test("AI proxy returns clean 502 JSON when Python AI backend is offline", async 
   assert.equal(res.status, 502);
   const body = await res.json();
   assert.equal(body.code, "AI_BACKEND_UNAVAILABLE");
+});
+
+test("Stage-3 client guard rejects empty-scene scores, enforces 78% / pose 70%, and renders clear UI badges", () => {
+  // 1. Empty background returning high raw score from older/misbehaving backend
+  const noPerson = normalizeSimilarityResult({
+    similarity_score: 70,
+    passed: true,
+    threshold: 70,
+    has_person: false,
+    breakdown: {
+      pose_alignment: 70.7,
+      framing_and_angle: 68.7,
+      scene_and_background: 64.9,
+      overall_visual_match: 73.6,
+    },
+    raw_answers: {
+      has_person_in_captured: { choice: "no" },
+    },
+  });
+  assert.equal(noPerson.passed, false);
+  assert.equal(noPerson.has_person, false);
+  assert.equal(noPerson.gate_reason, "no_person_detected");
+  assert.equal(noPerson.breakdown.pose_alignment, 0);
+  assert.equal(noPerson.breakdown.framing_and_angle, 0);
+  assert.equal(noPerson.breakdown.overall_visual_match, 0);
+  assert.ok(noPerson.similarity_score <= 10);
+
+  // 2. Score 72% with old 70% threshold must fail against 78%
+  const belowThreshold = normalizeSimilarityResult({
+    similarity_score: 72,
+    passed: true,
+    threshold: 70,
+    breakdown: {
+      pose_alignment: 75,
+      framing_and_angle: 70,
+      scene_and_background: 70,
+      overall_visual_match: 70,
+    },
+  });
+  assert.equal(belowThreshold.threshold, 78);
+  assert.equal(belowThreshold.passed, false);
+
+  // 3. Total >= 78% but pose_alignment < 70% must fail with pose_below_minimum
+  const lowPose = normalizeSimilarityResult({
+    similarity_score: 81,
+    passed: true,
+    threshold: 78,
+    breakdown: {
+      pose_alignment: 62,
+      framing_and_angle: 95,
+      scene_and_background: 95,
+      overall_visual_match: 95,
+    },
+  });
+  assert.equal(lowPose.passed, false);
+  assert.equal(lowPose.gate_reason, "pose_below_minimum");
+
+  // 4. UI rendering checks for new badges and coaching copy
+  state.poseId = "duo-side";
+  state.capturedPhoto = TINY_PNG_DATA_URL;
+  state.similarityResult = noPerson;
+  let html = renderResult();
+  assert.match(html, /Không thấy người trong ảnh/);
+  assert.match(html, /Không phát hiện thấy người trong ảnh chụp/);
+
+  state.similarityResult = lowPose;
+  html = renderResult();
+  assert.match(html, /Chưa đạt tư thế chuẩn/);
+  assert.match(html, /cần tối thiểu 70%/);
+
+  state.similarityResult = null;
+  state.capturedPhoto = null;
+  state.poseId = null;
 });

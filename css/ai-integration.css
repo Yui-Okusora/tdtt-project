@@ -2,8 +2,18 @@
 .px-pose-real-img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
+  background: var(--px-surface-alt, #f7eef1);
   display: block;
+}
+
+.ai-preview-image {
+  display: block;
+  width: 100%;
+  max-height: min(62dvh, 520px);
+  object-fit: contain;
+  border-radius: 14px;
+  background: var(--px-surface-alt, #f7eef1);
 }
 
 .px-pose-photo {
@@ -35,27 +45,106 @@
   gap: 6px;
 }
 
-.px-ai-analyzing-banner {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 18px;
-  margin-bottom: 16px;
-  border-radius: 16px;
-  background: var(--px-surface-alt, #f7eef1);
+.px-pose-loading-stage {
+  position: relative;
+  min-height: clamp(360px, 52dvh, 460px);
+}
+
+.px-pose-loading-stage .px-pose-track.is-skeleton-track {
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.px-carousel-card.is-skeleton {
+  opacity: 0.72;
+}
+
+.px-skeleton-box {
+  position: relative;
+  overflow: hidden;
+  background: var(--px-surface-alt, #f2e8ec);
+}
+
+.px-skeleton-box::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--px-surface, #fff) 65%, transparent) 50%,
+    transparent 100%
+  );
+  animation: pxAiShimmerSweep 1.45s ease-in-out infinite;
+}
+
+.px-skeleton-pill {
+  display: inline-block;
+  width: 68px;
+  height: 14px;
+  border-radius: 999px;
+}
+
+.px-skeleton-btn {
+  display: inline-block;
+  width: 96px;
+  height: 36px;
+  border-radius: 999px;
+}
+
+.px-ai-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--px-page, #fbf7f4) 68%, transparent);
+  backdrop-filter: blur(5px);
+}
+
+.px-ai-loading-card {
+  width: min(460px, 100%);
+  padding: 28px 24px;
+  border-radius: 24px;
+  background: var(--px-surface, #fff);
   border: 1px solid var(--px-hairline, #e8d6dc);
+  box-shadow: 0 18px 44px rgba(34, 18, 28, 0.14);
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 10px;
 }
 
-.px-ai-analyzing-banner .loading-spinner {
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
+.px-ai-loading-card .loading-spinner {
+  width: 34px;
+  height: 34px;
+  margin: 0 0 4px;
 }
 
-.px-ai-analyzing-banner p {
-  margin: 2px 0 0;
+.px-ai-loading-card strong {
+  font-size: 16px;
+  color: var(--px-ink, #2a1921);
+}
+
+.px-ai-loading-card p {
+  margin: 0;
   font-size: 12.5px;
+  line-height: 1.55;
   color: var(--px-subtle, #6d5560);
+}
+
+.px-ai-loading-card .ai-progress-track {
+  width: 100%;
+  margin: 6px 0 4px;
+}
+
+.px-ai-cancel-btn {
+  min-width: 190px;
+  margin-top: 2px;
 }
 
 .px-ai-validation-alert {
@@ -197,4 +286,235 @@
   font-size: 12.5px;
   color: var(--px-subtle, #6d5560);
   margin: 6px 0;
+}
+
+.px-similarity-box.is-loading {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--px-brand, #8c2044) 28%, transparent);
+  animation: pxAiCardPulse 1.8s ease-in-out infinite;
+}
+
+.px-similarity-box.is-loading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--px-surface, #fff) 45%, transparent) 50%,
+    transparent 100%
+  );
+  animation: pxAiShimmerSweep 1.6s ease-in-out infinite;
+}
+
+.px-similarity-loading-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.px-ai-pulse-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--px-brand, #8c2044);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--px-brand, #8c2044) 55%, transparent);
+  animation: pxAiDotPulse 1.3s ease-in-out infinite;
+}
+
+.px-ai-badge-pulse {
+  animation: pxAiBadgePulse 1.5s ease-in-out infinite;
+}
+
+.px-ai-shimmer-track {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--px-brand, #8c2044) 15%, transparent);
+  overflow: hidden;
+}
+
+.px-ai-shimmer-track span {
+  position: absolute;
+  inset-block: 0;
+  width: 42%;
+  border-radius: 999px;
+  background: var(--px-brand, #8c2044);
+  animation: pxAiTrackSlide 1.35s ease-in-out infinite;
+}
+
+@keyframes pxAiShimmerSweep {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes pxAiCardPulse {
+  0%,
+  100% {
+    opacity: 1;
+    border-color: color-mix(in srgb, var(--px-brand, #8c2044) 22%, transparent);
+  }
+  50% {
+    opacity: 0.88;
+    border-color: color-mix(in srgb, var(--px-brand, #8c2044) 52%, transparent);
+  }
+}
+
+@keyframes pxAiDotPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--px-brand, #8c2044) 55%, transparent);
+  }
+  50% {
+    transform: scale(1.22);
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+
+@keyframes pxAiBadgePulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes pxAiTrackSlide {
+  0% {
+    left: -42%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .px-skeleton-box::after,
+  .px-similarity-box.is-loading,
+  .px-similarity-box.is-loading::after,
+  .px-ai-pulse-dot,
+  .px-ai-badge-pulse,
+  .px-ai-shimmer-track span,
+  .px-analyzing-image-cover,
+  .px-analyzing-image-bar {
+    animation: none;
+  }
+}
+
+/* Loading video (Image Generation modal & Suggest Pose overlay) */
+.px-loading-video-wrap {
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--px-surface-alt, #f7eef1);
+  border: 1px solid var(--px-hairline, #e8d6dc);
+  box-shadow: 0 10px 26px rgba(34, 18, 28, 0.1);
+}
+
+.px-loading-video-pose {
+  width: clamp(160px, 42vw, 210px);
+}
+
+.px-loading-video-modal {
+  width: clamp(180px, 50vw, 236px);
+  margin: 0 auto 6px;
+}
+
+.px-loading-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Loading UI AnalyzingImage component (Image Upload & Image Similarity) */
+.px-analyzing-image {
+  position: relative;
+  isolation: isolate;
+  flex-shrink: 0;
+  width: 48px;
+  height: 48px;
+  color: var(--px-brand, #8c2044);
+}
+
+.px-analyzing-image-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: var(--loading-ui-analyzing-image-background, var(--px-surface, #fff));
+  clip-path: inset(0% 0% 0% 0%);
+  animation: pxAnalyzingClip 2.4s cubic-bezier(0.175, 0.885, 0.32, 1) infinite alternate;
+}
+
+.px-analyzing-image-svg,
+.px-analyzing-image-base {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.px-analyzing-image-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  height: 100%;
+  width: 7%;
+  border-radius: 999px;
+  background: currentColor;
+  transform: translateX(1400%);
+  animation: pxAnalyzingBar 2.4s cubic-bezier(0.175, 0.885, 0.32, 1) infinite alternate;
+}
+
+.px-similarity-loading-body {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.px-similarity-loading-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.px-similarity-loading-copy p {
+  margin: 0;
+}
+
+.px-analyzing-similarity {
+  width: 50px;
+  height: 50px;
+  --loading-ui-analyzing-image-background: var(--px-surface, #fff);
+}
+
+@keyframes pxAnalyzingClip {
+  0% {
+    clip-path: inset(0% 0% 0% 0%);
+  }
+  72%,
+  100% {
+    clip-path: inset(0% 105% 0% 0%);
+  }
+}
+
+@keyframes pxAnalyzingBar {
+  0% {
+    transform: translateX(1400%);
+  }
+  72%,
+  100% {
+    transform: translateX(-80%);
+  }
 }

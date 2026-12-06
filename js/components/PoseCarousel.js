@@ -4,6 +4,7 @@ import { poseSVG } from "../art.js";
 import { iconMarkup } from "../icons.js";
 import { safe } from "../ui.js";
 import { PrimaryButton } from "./primitives.js";
+import { LoadingVideo } from "./LoadingIndicators.js";
 
 function renderPoseMedia(pose, index) {
   if (pose.previewUrl) {
@@ -12,9 +13,41 @@ function renderPoseMedia(pose, index) {
   return poseSVG(state.people, pose.variant ?? index, state.background, state.style);
 }
 
+function renderSkeletonStage() {
+  const skeletonCards = Array.from({ length: 6 }, (_, i) => `
+    <article class="px-carousel-card is-skeleton" aria-hidden="true">
+      <div class="px-pose-photo px-skeleton-box"></div>
+      <div class="px-pose-footer">
+        <span class="px-skeleton-pill px-skeleton-box"></span>
+        <span class="px-skeleton-btn px-skeleton-box"></span>
+      </div>
+    </article>`).join("");
+
+  return `<div class="px-pose-loading-stage" aria-busy="true">
+    <div class="px-carousel-row" aria-hidden="true">
+      <button type="button" class="px-carousel-arrow" disabled aria-label="Pose trước">${iconMarkup("arrow-badge-left")}</button>
+      <div class="px-pose-track is-skeleton-track">${skeletonCards}</div>
+      <button type="button" class="px-carousel-arrow" disabled aria-label="Pose sau">${iconMarkup("arrow-badge-right")}</button>
+    </div>
+    <div class="px-ai-loading-overlay" role="status" aria-live="polite">
+      <div class="px-ai-loading-card">
+        ${LoadingVideo({ className: "px-loading-video-pose", label: "Đang phân tích bối cảnh và tìm tư thế" })}
+        <strong>AI đang phân tích bối cảnh &amp; tìm tư thế phù hợp…</strong>
+        <p>System-1 kiểm tra ảnh → Qwen Vision phân tích không gian → RAG xếp hạng pose mẫu.</p>
+        <div class="ai-progress-track" aria-hidden="true"><span></span></div>
+        <button type="button" class="btn btn-outline px-ai-cancel-btn" data-action="cancel-suggestions">Hủy &amp; quay lại tải ảnh</button>
+      </div>
+    </div>
+  </div>`;
+}
+
 export function PoseCarousel() {
-  if (!inputsReady() || !state.recommendationsReady) {
+  if (!inputsReady() || (!state.recommendationsReady && !state.analyzing)) {
     return `<section class="px-pose-empty"><div class="px-empty-symbol">${iconMarkup("sparkles")}</div><p class="px-kicker">KHO POSE</p><h1>Ý tưởng đang chờ bạn.</h1><p>Hoàn thành ba bước tạo buổi chụp để xem tư thế phù hợp với nhóm.</p>${PrimaryButton({ label: "Tạo buổi chụp", action: "start-wizard" })}</section>`;
+  }
+  if (state.analyzing) {
+    return `<section class="px-pose-page"><div class="px-pose-heading"><div><p class="px-kicker">AI POSE DISCOVERY</p><h1>Đang tìm tư thế.<br><em>Vui lòng đợi giây lát.</em></h1><p>${state.people} người · ${safe(state.style)} · Đang phân tích ảnh đầu vào</p></div><button class="px-icon-button px-reset-session" type="button" data-action="cancel-suggestions" aria-label="Hủy và quay lại tải ảnh">${iconMarkup("arrow-badge-left")}</button></div>
+ ${renderSkeletonStage()}</section>`;
   }
   const shown = poseList().slice(0, 6); // Up to 6 choices = 2 desktop pages × 3 cards.
   const totalPages = Math.max(1, Math.ceil(shown.length / 3));
@@ -25,12 +58,8 @@ export function PoseCarousel() {
   const aiHint = state.aiAnalysis?.placement_hint
     ? `<p class="px-ai-scene-hint">${iconMarkup("sparkles")} <strong>Gợi ý bối cảnh AI:</strong> ${safe(state.aiAnalysis.placement_hint)}</p>`
     : "";
-  const analyzingBanner = state.analyzing
-    ? `<div class="px-ai-analyzing-banner" role="status" aria-live="polite"><div class="loading-spinner"></div><div><strong>AI đang phân tích bối cảnh & tìm tư thế phù hợp…</strong><p>System-1 kiểm tra ảnh → Qwen Vision phân tích không gian → RAG xếp hạng pose mẫu.</p></div></div>`
-    : "";
 
   return `<section class="px-pose-page"><div class="px-pose-heading"><div><p class="px-kicker">${state.aiCandidates.length ? "AI POSE DISCOVERY" : "POSE DISCOVERY"}</p><h1>Chọn một tư thế.<br><em>Để khoảnh khắc lên tiếng.</em></h1><p>${state.people} người · ${safe(state.style)} · Vuốt ngang để khám phá</p>${aiHint}</div><button class="px-icon-button px-reset-session" type="button" data-action="start-wizard" aria-label="Thay đổi cấu hình">${iconMarkup("arrow-badge-left")}</button></div>
- ${analyzingBanner}
  <div class="px-carousel-row"><button type="button" class="px-carousel-arrow" data-action="carousel-prev" aria-label="Pose trước">${iconMarkup("arrow-badge-left")}</button>
  <div class="px-pose-track" id="poseCarouselTrack" tabindex="0" aria-label="Danh sách mẫu pose, có thể cuộn ngang">${shown
    .map(

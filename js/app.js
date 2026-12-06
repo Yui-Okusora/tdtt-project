@@ -21,6 +21,7 @@ import {
   dateDisplay,
   loadingModal,
 } from "./ui.js";
+import { ensureLoadingVideosPlay } from "./components/LoadingIndicators.js";
 import { renderHome } from "./views/home.js";
 import { renderPoses } from "./views/poses.js";
 import { renderCapture } from "./views/capture.js";
@@ -65,6 +66,14 @@ import {
   validatePhotoTitle,
   filenameFromTitle,
 } from "./services/photo-title.js";
+import {
+  saveSessionState,
+  loadSessionState,
+  clearSessionState,
+  syncUrlHash,
+  parseUrlHash,
+  clearUrlHash,
+} from "./services/session-state.js";
 import { initAppearance, setAppearance } from "./services/appearance.js";
 import { renderAppearancePicker } from "./views/appearance-picker.js";
 import { auditFonts } from "./services/font-safety.js";
@@ -101,6 +110,7 @@ function render() {
   main.innerHTML = (pages[state.page] || renderHome)();
   document.body.classList.toggle("px-in-camera", state.page === "capture");
   decorateIcons(main);
+  ensureLoadingVideosPlay(main);
   if (state.page === "capture") attachLiveCamera();
   if (state.page === "poses") initPoseCarousel();
 }
@@ -124,7 +134,11 @@ function updateCarouselIndicators(index) {
     0,
     Math.min(cards.length - 1, Math.floor(index / per) * per),
   );
+  const prevIndex = state.poseIndex;
   state.poseIndex = active;
+  if (state.user && prevIndex !== active) {
+    saveSessionState(albumOwner(), state, { syncMedia: false });
+  }
   cards.forEach((card, i) =>
     card.classList.toggle("is-featured", i === active),
   );
@@ -191,7 +205,7 @@ function moveCarousel(direction = 1, index) {
     behavior: "smooth",
   });
 }
-function navigate(page) {
+function navigate(page, { pushHistory = true } = {}) {
   if (!canEnter(page)) {
     toast("Hãy chọn một tư thế trước khi mở camera.");
     return;
@@ -201,6 +215,10 @@ function navigate(page) {
     stopCamera();
   }
   state.page = page;
+  if (state.user) {
+    syncUrlHash(state.page, state.wizardStep, { replace: !pushHistory });
+    saveSessionState(albumOwner(), state, { syncMedia: false });
+  }
   render();
   if (page === "library") refreshLibrary();
   if (page === "result" && !state.similarityResult && !state.similarityLoading) {
@@ -275,7 +293,12 @@ function showAuthView(view) {
 const signupValidator = createSignupValidation();
 /** Local album namespace for each account / browser-guest session. */
 function albumOwner() { return state.user?.id || "guest"; }
-function enterStudio(user) {
+function persistSession({ syncMedia = false, replaceHash = true } = {}) {
+  if (!state.user) return;
+  syncUrlHash(state.page, state.wizardStep, { replace: replaceHash });
+  saveSessionState(albumOwner(), state, { syncMedia });
+}
+async function enterStudio(user, { restore = false } = {}) {
   if (user.guest && !user.id) user.id = crypto.randomUUID();
   state.user = user;
   if (user.guest)
@@ -287,11 +310,79 @@ function enterStudio(user) {
   const name = user.name || "Khách";
   $("#profileName").textContent = name;
   $("#avatar").textContent = name.slice(0, 1).toUpperCase();
-  navigate("home");
+
+  if (restore) {
+    const owner = albumOwner();
+    const hashRoute = parseUrlHash();
+    const saved = await loadSessionState(owner);
+    if (!state.user || albumOwner() !== owner) return;
+    if (saved) {
+      if (saved.people) state.people = Number(saved.people) || 2;
+      if (saved.style) state.style = saved.style;
+      if (saved.background) state.background = saved.background;
+      if ("backgroundPhoto" in saved) state.backgroundPhoto = saved.backgroundPhoto || null;
+      if ("groupPhoto" in saved) state.groupPhoto = saved.groupPhoto || null;
+      if ("capturedPhoto" in saved) state.capturedPhoto = saved.capturedPhoto || null;
+      if ("previewImage" in saved) state.previewImage = saved.previewImage || null;
+      if (Array.isArray(saved.aiCandidates)) state.aiCandidates = saved.aiCandidates;
+      if (saved.aiPreviewByPose && typeof saved.aiPreviewByPose === "object") {
+        state.aiPreviewByPose = saved.aiPreviewByPose;
+      }
+      if ("poseId" in saved) state.poseId = saved.poseId || null;
+      if (typeof saved.poseIndex === "number") state.poseIndex = saved.poseIndex;
+      if (typeof saved.recommendationsReady === "boolean") {
+        state.recommendationsReady = saved.recommendationsReady;
+      }
+      if (Array.isArray(saved.suggestions)) state.suggestions = saved.suggestions;
+      if ("aiAnalysis" in saved) state.aiAnalysis = saved.aiAnalysis || null;
+      if (saved.aiValidation && typeof saved.aiValidation === "object") {
+        state.aiValidation = {
+          background: saved.aiValidation.background || null,
+          group: saved.aiValidation.group || null,
+        };
+      }
+      if (typeof saved.photoTitle === "string") state.photoTitle = saved.photoTitle;
+      if (saved.resultTab) state.resultTab = saved.resultTab === "sample" ? "sample" : "mine";
+      if (saved.libraryFilter) state.libraryFilter = saved.libraryFilter;
+      if (saved.librarySort) state.librarySort = saved.librarySort;
+      if (typeof saved.librarySearch === "string") state.librarySearch = saved.librarySearch;
+      if ("similarityResult" in saved) state.similarityResult = saved.similarityResult || null;
+      if (Array.isArray(saved.retakeNotes)) state.retakeNotes = saved.retakeNotes;
+      if (typeof saved.retakeTitle === "string") state.retakeTitle = saved.retakeTitle;
+    }
+
+    const desiredStep =
+      hashRoute?.page === "home" && hashRoute.wizardStep
+        ? hashRoute.wizardStep
+        : saved?.wizardStep || 1;
+    state.wizardStep = Math.min(3, Math.max(1, Number(desiredStep) || 1));
+
+    let targetPage = hashRoute?.page || saved?.page || "home";
+    if (targetPage === "result" && !canEnter("result")) {
+      targetPage = canEnter("capture")
+        ? "capture"
+        : state.recommendationsReady && inputsReady()
+          ? "poses"
+          : "home";
+    } else if (targetPage === "capture" && !canEnter("capture")) {
+      targetPage = state.recommendationsReady && inputsReady() ? "poses" : "home";
+    } else if (!canEnter(targetPage)) {
+      targetPage = "home";
+    }
+    navigate(targetPage, { pushHistory: false });
+    return;
+  }
+
+  state.wizardStep = 1;
+  navigate("home", { pushHistory: false });
 }
 async function logout() {
+  suggestionsController?.abort();
+  suggestionsController = null;
+  state.analyzing = false;
   stopCamera();
   stopInputCamera();
+  const prevOwner = albumOwner();
   if (state.user && !state.user.guest) {
     try {
       await logoutAccount();
@@ -309,7 +400,8 @@ async function logout() {
   state.albums = [];
   state.wizardStep = 1;
   sessionStorage.removeItem("poseximi-v31-guest");
-  sessionStorage.removeItem("poseximi-v31-session");
+  await clearSessionState(prevOwner);
+  clearUrlHash();
   $("#loginForm").reset();
   $("#signupForm").reset();
   showAuthView("login");
@@ -427,6 +519,7 @@ async function validateInputPhoto(kind, imageData) {
     if (inputValidationControllers[kind] === controller) {
       inputValidationControllers[kind] = null;
       state.isUploading[kind] = false;
+      persistSession({ syncMedia: true });
       render();
     }
   }
@@ -444,6 +537,7 @@ function setConfig(kind, value) {
     state.style = value;
     resetRecommendations(); // Style does not change image validity.
   }
+  persistSession({ syncMedia: false });
   render();
 }
 function beginUpload(kind) {
@@ -462,6 +556,7 @@ async function processFile(file) {
       if (target === "background") state.backgroundPhoto = result.dataUrl;
       else state.groupPhoto = result.dataUrl;
       resetRecommendations();
+      persistSession({ syncMedia: true });
       await validateInputPhoto(target, result.dataUrl);
     } else if (target === "capture" && state.page === "capture") {
       state.capturedPhoto = result.dataUrl;
@@ -471,6 +566,7 @@ async function processFile(file) {
       state.similarityResult = null;
       state.similarityError = null;
       stopCamera();
+      persistSession({ syncMedia: true });
       runCaptureSimilarity();
     } else return;
     render();
@@ -504,6 +600,7 @@ async function takeInputPhoto() {
     stopInputCamera();
     closeModal();
     resetRecommendations();
+    persistSession({ syncMedia: true });
     render();
     await validateInputPhoto(kind, image.dataUrl);
   } catch (error) {
@@ -545,6 +642,16 @@ function formatCandidateDescription(cand, analysis) {
   );
 }
 
+let suggestionsController = null;
+function cancelSuggestions() {
+  suggestionsController?.abort();
+  suggestionsController = null;
+  state.analyzing = false;
+  state.recommendationsReady = false;
+  state.wizardStep = 3;
+  navigate("home");
+}
+
 async function requestSuggestions() {
   if (!inputsReady()) {
     const missing = state.backgroundPhoto ? "group" : "background";
@@ -559,11 +666,13 @@ async function requestSuggestions() {
       ?.scrollIntoView({ behavior: "smooth", block: "center" });
     return;
   }
+  suggestionsController?.abort();
+  const ctrl = new AbortController();
+  suggestionsController = ctrl;
   state.analyzing = true;
   state.aiValidationError = null;
   state.recommendationsReady = true;
-  state.page = "poses";
-  render();
+  navigate("poses");
 
   try {
     const res = await fetchPoseCandidates({
@@ -573,8 +682,10 @@ async function requestSuggestions() {
       style: state.style,
       topK: 6,
       includePoseImages: true,
+      signal: ctrl.signal,
     });
-    
+    if (suggestionsController !== ctrl || ctrl.signal.aborted) return;
+
     state.aiAnalysis = res.analysis || null;
     const rawCandidates = Array.isArray(res.candidate_poses)
       ? res.candidate_poses
@@ -596,14 +707,20 @@ async function requestSuggestions() {
       toast(`AI đã tìm thấy ${state.aiCandidates.length} mẫu pose phù hợp nhất!`);
     }
   } catch (error) {
-    
+    if (suggestionsController !== ctrl || error.name === "AbortError" || ctrl.signal.aborted) {
+      return;
+    }
     console.warn("Stage 1 AI pose candidates unavailable, using local presets:", error);
     state.aiCandidates = [];
     state.suggestions = [];
     toast("AI backend chưa sẵn sàng, đang hiển thị bộ pose mẫu cục bộ.");
   } finally {
-    state.analyzing = false;
-    render();
+    if (suggestionsController === ctrl) {
+      suggestionsController = null;
+      state.analyzing = false;
+      persistSession({ syncMedia: true });
+      render();
+    }
   }
 }
 
@@ -654,6 +771,7 @@ async function showPosePreview(id, { forceRegenerate = false } = {}) {
     const photo = previewRes.imageUrl;
     state.aiPreviewByPose = { ...state.aiPreviewByPose, [id]: photo };
     state.previewImage = photo;
+    persistSession({ syncMedia: true });
     const promptDetails = previewRes.fabricatedPrompt
       ? `<details class="px-prompt-details"><summary>Xem prompt AI đã tổng hợp</summary><p>${safe(previewRes.fabricatedPrompt)}</p></details>`
       : "";
@@ -694,6 +812,7 @@ function selectPose(id) {
   state.camera.showPoseOverlay = true;
   state.retakeNotes = [];
   state.retakeTitle = "";
+  persistSession({ syncMedia: true });
   navigate("capture");
 }
 
@@ -701,6 +820,10 @@ function selectPose(id) {
 async function runCaptureSimilarity() {
   const pose = currentPose();
   if (!pose || !state.capturedPhoto) return;
+  const hasAiComposite = Boolean(
+    state.aiPreviewByPose?.[pose.id] ||
+      (state.previewImage && state.previewImage !== pose.previewUrl),
+  );
   const referenceImage =
     state.aiPreviewByPose?.[pose.id] || state.previewImage || pose.previewUrl;
   if (!referenceImage) return;
@@ -713,6 +836,8 @@ async function runCaptureSimilarity() {
     const res = await evaluateCaptureSimilarity({
       previewImage: referenceImage,
       capturedImage: state.capturedPhoto,
+      expectedPeople: state.people,
+      referenceMode: hasAiComposite ? "composite" : "pose_template",
     });
     state.similarityResult = res;
     const coaching = buildSimilarityCoaching(res);
@@ -724,6 +849,7 @@ async function runCaptureSimilarity() {
       "Chưa kết nối được dịch vụ chấm điểm AI (System-1). Đang hiển thị gợi ý chuẩn.";
   } finally {
     state.similarityLoading = false;
+    persistSession({ syncMedia: false });
     if (state.page === "result") render();
   }
 }
@@ -774,6 +900,7 @@ async function shutter() {
     state.similarityResult = null;
     state.similarityError = null;
     stopCamera();
+    persistSession({ syncMedia: true });
     runCaptureSimilarity();
     toast("Đã chụp ảnh! Hãy kiểm tra kết quả.");
   } catch (error) {
@@ -828,6 +955,7 @@ function retakeWithNotes() {
   state.capturedPhoto = null;
   state.similarityResult = null;
   state.similarityError = null;
+  persistSession({ syncMedia: true });
   navigate("capture");
   cameraStart();
   toast("Xem gợi ý điều chỉnh ngay trên màn hình camera.");
@@ -886,6 +1014,7 @@ async function approve() {
     state.capturedPhoto = null;
     state.photoTitle = "";
     state.similarityResult = null;
+    persistSession({ syncMedia: true });
     toast(`Đã lưu “${title}” vào thư viện.`);
     navigate("library");
   } catch (error) {
@@ -938,15 +1067,20 @@ main.addEventListener("click", async (event) => {
       break;
     case "wizard-next":
       state.wizardStep = Math.min(3, state.wizardStep + 1);
+      persistSession({ syncMedia: false, replaceHash: false });
       render();
       break;
     case "wizard-back":
       state.wizardStep = Math.max(1, state.wizardStep - 1);
+      persistSession({ syncMedia: false, replaceHash: false });
       render();
       break;
     case "start-wizard":
       state.wizardStep = 1;
       navigate("home");
+      break;
+    case "cancel-suggestions":
+      cancelSuggestions();
       break;
     case "carousel-prev":
       moveCarousel(-1);
@@ -975,6 +1109,7 @@ main.addEventListener("click", async (event) => {
       state.capturedPhoto = null;
       state.photoTitle = "";
       state.similarityResult = null;
+      persistSession({ syncMedia: true });
       render();
       await cameraStart();
       break;
@@ -1046,6 +1181,7 @@ main.addEventListener("click", async (event) => {
       break;
     case "set-result-tab":
       state.resultTab = button.dataset.tab === "sample" ? "sample" : "mine";
+      persistSession({ syncMedia: false });
       render();
       break;
     case "go-results":
@@ -1060,6 +1196,7 @@ main.addEventListener("click", async (event) => {
     case "dismiss-retake-notes":
       state.retakeNotes = [];
       state.retakeTitle = "";
+      persistSession({ syncMedia: false });
       render();
       break;
     case "approve":
@@ -1080,16 +1217,19 @@ main.addEventListener("change", (event) => {
   if (state.page !== "library") return;
   if (event.target.id === "libraryStyleFilter") {
     state.libraryFilter = event.target.value;
+    persistSession({ syncMedia: false });
     render();
   }
   if (event.target.id === "librarySort") {
     state.librarySort = event.target.value;
+    persistSession({ syncMedia: false });
     render();
   }
 });
 main.addEventListener("input", async (event) => {
   if (event.target.id === "photoTitle") {
     state.photoTitle = event.target.value;
+    persistSession({ syncMedia: false });
     event.target.removeAttribute("aria-invalid");
     const error = $("#photoTitleError");
     if (error) {
@@ -1100,6 +1240,7 @@ main.addEventListener("input", async (event) => {
   }
   if (event.target.id === "librarySearch") {
     state.librarySearch = event.target.value;
+    persistSession({ syncMedia: false });
     const term = state.librarySearch.toLocaleLowerCase("vi");
     let visible = 0;
     document
@@ -1228,16 +1369,19 @@ $("#resetPasswordBtn").addEventListener("click", forgotPasswordModal);
 function refreshAppearancePanel() {
   const panel = $("#appearancePanel");
   if (!panel) return;
-  const scroll = panel.closest(".appearance-modal")?.scrollTop || 0;
+  const scroller =
+    panel.closest(".px-appearance-scroll") || panel.closest(".appearance-modal");
+  const scroll = scroller?.scrollTop || 0;
   panel.innerHTML = renderAppearancePicker();
-  const modal = panel.closest(".appearance-modal");
-  if (modal) modal.scrollTop = scroll;
+  const nextScroller =
+    panel.closest(".px-appearance-scroll") || panel.closest(".appearance-modal");
+  if (nextScroller) nextScroller.scrollTop = scroll;
 }
 $("#appearanceBtn").addEventListener("click", () => {
   showModal(
-    `<div class="px-v11-appearance-title"><span class="px-eyebrow">POSEXIMI STUDIO</span><h2>Chọn màu cho studio</h2></div>
+    `<div class="px-appearance-scroll"><div class="px-v11-appearance-title"><span class="px-eyebrow">POSEXIMI STUDIO</span><h2>Chọn màu cho studio</h2></div>
  <p class="muted">Chọn bảng màu và thử kiểu chữ yêu thích. Màu sắc sẽ áp dụng đồng bộ, không thay đổi bố cục.</p>
- <div id="appearancePanel">${renderAppearancePicker()}</div>
+ <div id="appearancePanel">${renderAppearancePicker()}</div></div>
  <div class="modal-actionbar"><button class="btn btn-outline" type="button" data-action="modal-close">Đóng</button></div>`,
     "appearance-modal",
   );
@@ -1290,6 +1434,22 @@ for (const name of ["dragenter", "dragover", "dragleave", "drop"])
       processFile(event.dataTransfer.files?.[0]);
     }
   });
+window.addEventListener("hashchange", () => {
+  if (!state.user) return;
+  const parsed = parseUrlHash();
+  if (!parsed) return;
+  if (parsed.page === "home" && parsed.wizardStep) {
+    state.wizardStep = parsed.wizardStep;
+  }
+  if (canEnter(parsed.page)) {
+    if (
+      parsed.page !== state.page ||
+      (parsed.page === "home" && parsed.wizardStep)
+    ) {
+      navigate(parsed.page, { pushHistory: false });
+    }
+  }
+});
 window.addEventListener("beforeunload", () => {
   stopCamera();
   stopInputCamera();
@@ -1301,13 +1461,16 @@ try {
   const guest = JSON.parse(
     sessionStorage.getItem("poseximi-v31-guest") || "null",
   );
-  if (guest?.guest) enterStudio(guest);
+  if (guest?.guest) void enterStudio(guest, { restore: true });
 } catch {}
 if (!state.user) {
   currentAccount()
     .then(({ user }) => {
       if (user && !state.user)
-        enterStudio({ id: user.id, name: user.username, email: user.email });
+        void enterStudio(
+          { id: user.id, name: user.username, email: user.email },
+          { restore: true },
+        );
     })
     .catch(() => {});
 }

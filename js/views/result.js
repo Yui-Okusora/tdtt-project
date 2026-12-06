@@ -3,6 +3,7 @@ import { poseSVG } from "../art.js";
 import { safe } from "../ui.js";
 import { heading, photoGrid } from "./shared.js";
 import { retakeCoaching, buildSimilarityCoaching } from "../services/pose-feedback.js";
+import { AnalyzingImageLoader } from "../components/LoadingIndicators.js";
 
 function renderReferenceMedia(pose) {
   const refImg = state.aiPreviewByPose?.[pose.id] || state.previewImage || pose.previewUrl;
@@ -12,13 +13,36 @@ function renderReferenceMedia(pose) {
   return poseSVG(state.people, pose.variant ?? 0, state.background, state.style);
 }
 
+function getSimilarityBadgeText(sim) {
+  if (sim.passed) return `✓ Đạt chuẩn (≥ ${sim.threshold}%)`;
+  if (sim.has_person === false || sim.gate_reason === "no_person_detected") {
+    return "Không thấy người trong ảnh";
+  }
+  if (sim.subject_count_match === false || sim.gate_reason === "subject_count_mismatch") {
+    return "Sai số lượng người";
+  }
+  if (sim.gate_reason === "pose_below_minimum") {
+    return "Chưa đạt tư thế chuẩn";
+  }
+  return `Nên chỉnh lại (< ${sim.threshold}%)`;
+}
+
 function renderSimilaritySection(pose) {
   const hasRef = Boolean(state.aiPreviewByPose?.[pose.id] || state.previewImage || pose.previewUrl);
 
   if (state.similarityLoading) {
-    return `<section class="feedback-box px-similarity-box is-loading" aria-live="polite">
-      <div class="px-similarity-head"><strong>AI đang chấm điểm độ khớp tư thế…</strong><span class="mini-badge">SYSTEM-1</span></div>
-      <p>Đang đối chiếu tư thế tay chân, góc máy và bối cảnh với ảnh mẫu.</p>
+    return `<section class="feedback-box px-similarity-box is-loading" aria-live="polite" aria-busy="true">
+      <div class="px-similarity-loading-body">
+        ${AnalyzingImageLoader({ className: "px-analyzing-similarity", label: "AI đang đối chiếu độ tương đồng ảnh" })}
+        <div class="px-similarity-loading-copy">
+          <div class="px-similarity-head">
+            <strong class="px-similarity-loading-title"><span class="px-ai-pulse-dot" aria-hidden="true"></span>AI đang chấm điểm độ khớp tư thế…</strong>
+            <span class="mini-badge px-ai-badge-pulse">SYSTEM-1</span>
+          </div>
+          <p>Đang đối chiếu tư thế tay chân, góc máy và bối cảnh với ảnh mẫu.</p>
+        </div>
+      </div>
+      <div class="px-ai-shimmer-track" aria-hidden="true"><span></span></div>
     </section>`;
   }
 
@@ -38,7 +62,7 @@ function renderSimilaritySection(pose) {
           <span class="px-eyebrow">ĐÁNH GIÁ ĐỘ KHỚP AI (STAGE 3)</span>
           <h3>Điểm tương đồng: <strong>${safe(sim.similarity_score)}%</strong></h3>
         </div>
-        <span class="px-similarity-badge ${sim.passed ? "is-pass" : "is-warn"}">${sim.passed ? `✓ Đạt chuẩn (≥ ${sim.threshold}%)` : `Nên chỉnh lại (< ${sim.threshold}%)`}</span>
+        <span class="px-similarity-badge ${sim.passed ? "is-pass" : "is-warn"}">${safe(getSimilarityBadgeText(sim))}</span>
       </div>
       <div class="px-similarity-meters">
         ${metrics

@@ -15,6 +15,8 @@ export const API_CONFIG = {
   candidatesTimeoutMs: 180_000,
   previewTimeoutMs: 600_000,
   similarityTimeoutMs: 120_000,
+  similarityPassThreshold: 78,
+  similarityPoseMinThreshold: 70,
 };
 
 export class AIBackendError extends Error {
@@ -264,10 +266,92 @@ export async function compactSimilarityImage(source, { maxEdge = 512, quality = 
 }
 
 /**
+ * Normalize and enforce fail-closed similarity thresholds on the client side.
+ */
+export function normalizeSimilarityResult(data) {
+  if (!data || typeof data !== "object") return data;
+  const rawAnswers = data.raw_answers || {};
+  const breakdown = { ...(data.breakdown || {}) };
+
+  const threshold = Math.max(
+    Number(data.threshold) || 0,
+    API_CONFIG.similarityPassThreshold,
+  );
+  const poseMin = API_CONFIG.similarityPoseMinThreshold;
+
+  const rawHasPersonChoice = String(
+    rawAnswers?.has_person_in_captured?.choice ?? "",
+  )
+    .trim()
+    .toLowerCase();
+  const hasPerson = data.has_person !== false && rawHasPersonChoice !== "no";
+
+  const rawCountChoice = String(
+    rawAnswers?.subject_count_match?.choice ?? "",
+  )
+    .trim()
+    .toLowerCase();
+  const subjectCountMatch =
+    hasPerson && data.subject_count_match !== false && rawCountChoice !== "no";
+
+  let poseScore = Number(breakdown.pose_alignment) || 0;
+  let framingScore = Number(breakdown.framing_and_angle) || 0;
+  const sceneScore = Number(breakdown.scene_and_background) || 0;
+  let overallScore = Number(breakdown.overall_visual_match) || 0;
+  let similarityScore = Number(data.similarity_score) || 0;
+  let gateReason = data.gate_reason || null;
+
+  if (!hasPerson) {
+    poseScore = 0;
+    framingScore = 0;
+    overallScore = 0;
+    similarityScore = Math.min(similarityScore, 10);
+    gateReason = gateReason || "no_person_detected";
+  } else if (!subjectCountMatch) {
+    poseScore = Math.min(poseScore, 35);
+    similarityScore = Math.min(similarityScore, 45);
+    gateReason = gateReason || "subject_count_mismatch";
+  } else if (similarityScore >= threshold && poseScore < poseMin) {
+    gateReason = gateReason || "pose_below_minimum";
+  }
+
+  const passed =
+    Boolean(data.passed) &&
+    hasPerson &&
+    subjectCountMatch &&
+    similarityScore >= threshold &&
+    poseScore >= poseMin;
+
+  return {
+    ...data,
+    similarity_score:
+      Math.round(Math.max(0, Math.min(100, similarityScore)) * 10) / 10,
+    passed,
+    threshold,
+    has_person: hasPerson,
+    subject_count_match: subjectCountMatch,
+    gate_reason: passed ? null : gateReason,
+    breakdown: {
+      ...breakdown,
+      pose_alignment: poseScore,
+      framing_and_angle: framingScore,
+      scene_and_background: sceneScore,
+      overall_visual_match: overallScore,
+    },
+  };
+}
+
+/**
  * Stage 3: Score visual & posture similarity (0-100%) between the target preview/pose
  * and the user's captured photograph using System-1 (`d1-omni-2b`).
  */
-export async function evaluateCaptureSimilarity({ previewImage, capturedImage, signal }) {
+export async function evaluateCaptureSimilarity({
+  previewImage,
+  capturedImage,
+  expectedPeople,
+  referenceMode,
+  signal,
+}) {
   const [prevBlob, capBlob] = await Promise.all([
     compactSimilarityImage(previewImage),
     compactSimilarityImage(capturedImage),
@@ -276,11 +360,18 @@ export async function evaluateCaptureSimilarity({ previewImage, capturedImage, s
   const form = new FormData();
   form.append("preview_image", prevBlob, "preview.jpg");
   form.append("captured_image", capBlob, "captured.jpg");
+  if (expectedPeople != null) {
+    form.append("expected_people", String(expectedPeople));
+  }
+  if (referenceMode) {
+    form.append("reference_mode", String(referenceMode));
+  }
 
-  return await postFormData(API_CONFIG.similarityEndpoint, form, {
+  const data = await postFormData(API_CONFIG.similarityEndpoint, form, {
     signal,
     timeoutMs: API_CONFIG.similarityTimeoutMs,
   });
+  return normalizeSimilarityResult(data);
 }
 
 export async function checkAiHealth() {

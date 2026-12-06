@@ -1,5 +1,5 @@
 /* PoseXimi PWA v12: Korean Photobooth × Editorial Studio design refresh; API and uploaded photos are never cached. */
-const VERSION = "poseximi-v17-router-aware-ai-20261203";
+const VERSION = "poseximi-v17-router-aware-ai-20261206";
 const APP_FILES = [
   "./",
   "./index.html",
@@ -40,6 +40,7 @@ const APP_FILES = [
   "./js/components/PoseCarousel.js",
   "./js/components/PoseDetailModal.js",
   "./js/components/CameraScreen.js",
+  "./js/components/LoadingIndicators.js",
   "./js/icons.js",
   "./js/app.js",
   "./js/pwa.js",
@@ -66,6 +67,7 @@ const APP_FILES = [
   "./js/services/pose-feedback.js",
   "./js/services/signup-validation.js",
   "./js/services/photo-title.js",
+  "./js/services/session-state.js",
   "./js/views/appearance-picker.js",
   "./assets/style-casual.png",
   "./assets/style-fashion.png",
