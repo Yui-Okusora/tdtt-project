@@ -4,6 +4,7 @@ import { poseSVG } from "../art.js";
 import { iconMarkup } from "../icons.js";
 import { safe } from "../ui.js";
 import { PrimaryButton } from "./primitives.js";
+import { LoadingVideo } from "./LoadingIndicators.js";
 
 function renderPoseMedia(pose, index) {
   if (pose.previewUrl) {
@@ -30,7 +31,7 @@ function renderSkeletonStage() {
     </div>
     <div class="px-ai-loading-overlay" role="status" aria-live="polite">
       <div class="px-ai-loading-card">
-        <div class="loading-spinner" aria-hidden="true"></div>
+        ${LoadingVideo({ className: "px-loading-video-pose", label: "Đang phân tích bối cảnh và tìm tư thế" })}
         <strong>AI đang phân tích bối cảnh &amp; tìm tư thế phù hợp…</strong>
         <p>System-1 kiểm tra ảnh → Qwen Vision phân tích không gian → RAG xếp hạng pose mẫu.</p>
         <div class="ai-progress-track" aria-hidden="true"><span></span></div>

@@ -2,7 +2,32 @@
 .px-demo-photo-art {
   position: relative;
 }
+.px-upload-analyzing-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--px-surface, #fff) 44%, transparent);
+  backdrop-filter: blur(3px);
+  pointer-events: none;
+}
+.px-upload-analyzing-badge {
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  border-radius: 18px;
+  background: var(--px-surface, #fff);
+  border: 1px solid color-mix(in srgb, var(--px-brand, #8c2044) 24%, transparent);
+  box-shadow: 0 10px 26px rgba(34, 18, 28, 0.14);
+}
+.px-analyzing-upload-art {
+  width: 52px;
+  height: 52px;
+  --loading-ui-analyzing-image-background: var(--px-surface, #fff);
+}
 .px-demo-image-tag {
+  z-index: 3;
   position: absolute;
   bottom: 10px;
   left: 10px;

@@ -1,4 +1,5 @@
 import { decorateIcons } from "./icons.js";
+import { LoadingVideo, ensureLoadingVideosPlay } from "./components/LoadingIndicators.js";
 /** Shared DOM helpers and accessible feedback/modals. */
 export const $ = (selector) => document.querySelector(selector);
 export const safe = (value) =>
@@ -30,6 +31,7 @@ export function showModal(body, style = "") {
   $("#modalRoot").innerHTML =
     `<div class="modal-backdrop" data-backdrop="true"><div class="modal ${safe(style)}" role="dialog" aria-modal="true" aria-label="Hộp thoại PoseXimi"><div class="modal-head"><strong>POSEXIMI ♡</strong><button class="icon-btn modal-close" type="button" data-action="modal-close" aria-label="Đóng">×</button></div>${body}</div></div>`;
   decorateIcons($("#modalRoot"));
+  ensureLoadingVideosPlay($("#modalRoot"));
   $(".modal-close")?.focus();
 }
 export function closeModal() {
@@ -41,7 +43,7 @@ export function loadingModal(
   text = "AI đang tạo bản xem trước…",
 ) {
   showModal(
-    `<div class="ai-loading" role="status" aria-live="polite"><div class="loading-spinner"></div><h2>${safe(title)}</h2><p id="aiLoadingMessage">${safe(text)}</p><div class="ai-progress-track"><span></span></div><button type="button" class="btn btn-outline" data-action="cancel-preview">Hủy xử lý</button></div>`,
+    `<div class="ai-loading" role="status" aria-live="polite">${LoadingVideo({ className: "px-loading-video-modal", label: title })}<h2>${safe(title)}</h2><p id="aiLoadingMessage">${safe(text)}</p><div class="ai-progress-track"><span></span></div><button type="button" class="btn btn-outline" data-action="cancel-preview">Hủy xử lý</button></div>`,
     "ai-loading-modal",
   );
 }

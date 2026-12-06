@@ -1,6 +1,7 @@
 /** Regression checks for the 5 UI/UX bug fixes. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,7 +19,9 @@ globalThis.sessionStorage = {
 const { state } = await import("../js/state.js");
 const { CreateSessionWizard } = await import("../js/components/CreateSessionWizard.js");
 const { PoseCarousel } = await import("../js/components/PoseCarousel.js");
+const { LoadingVideo } = await import("../js/components/LoadingIndicators.js");
 const { renderResult } = await import("../js/views/result.js");
+const { createRequestHandler } = await import("../backend/http-app.mjs");
 const {
   buildUrlHash,
   parseUrlHash,
@@ -61,6 +64,8 @@ check("PoseCarousel renders skeleton cards, centered overlay, and cancel action 
   assert.match(html, /px-pose-loading-stage/);
   assert.equal((html.match(/class="px-carousel-card is-skeleton"/g) || []).length, 6);
   assert.match(html, /px-ai-loading-overlay/);
+  assert.match(html, /<video[^>]+class="px-loading-video"[^>]+src="assets\/loading%20vid\.mp4"/);
+  assert.match(html, /<video[^>]+autoplay[^>]+loop[^>]+muted[^>]+playsinline/s);
   assert.match(html, /data-action="cancel-suggestions"/);
   assert.doesNotMatch(html, /pose-svg/);
 
@@ -76,6 +81,9 @@ check("result similarity loading box includes pulse dot, badge pulse, and shimme
 
   const html = renderResult();
   assert.match(html, /px-similarity-box is-loading/);
+  assert.match(html, /px-analyzing-image/);
+  assert.match(html, /px-analyzing-image-cover/);
+  assert.match(html, /px-analyzing-image-bar/);
   assert.match(html, /px-ai-pulse-dot/);
   assert.match(html, /px-ai-badge-pulse/);
   assert.match(html, /px-ai-shimmer-track/);
@@ -89,6 +97,8 @@ check("CreateSessionWizard upload loading state uses synchronized AI pulse and s
   state.backgroundPhoto = "data:image/png;base64,AA==";
   state.isUploading.background = true;
   const html = CreateSessionWizard();
+  assert.match(html, /px-upload-analyzing-overlay/);
+  assert.match(html, /px-analyzing-image/);
   assert.match(html, /px-demo-image-tag-loading/);
   assert.match(html, /px-demo-result-loading/);
   assert.match(html, /px-ai-pulse-dot/);
@@ -153,6 +163,55 @@ await (async () => {
   assert.equal(await loadSessionState("user-123"), null);
   count++;
   console.log(`PASS ${count}. session state saves, restores per-owner, and clears cleanly`);
+})();
+
+// 6. Image generation modal uses looping LoadingVideo + backend serves MP4 with Range support
+check("ui.js loadingModal embeds looping LoadingVideo component", () => {
+  const uiJs = read("js/ui.js");
+  assert.match(uiJs, /LoadingVideo\(/);
+  const videoHtml = LoadingVideo({ className: "px-loading-video-modal", label: "Generating" });
+  assert.match(videoHtml, /src="assets\/loading%20vid\.mp4"/);
+  assert.match(videoHtml, /\bloop\b/);
+  assert.match(videoHtml, /\bautoplay\b/);
+  assert.match(videoHtml, /\bmuted\b/);
+  assert.match(videoHtml, /\bplaysinline\b/);
+});
+
+await (async () => {
+  const server = http.createServer(
+    createRequestHandler({
+      pool: { query: async () => ({ rows: [{ one: 1 }] }) },
+      auth: async (_req, res) => { res.statusCode = 204; res.end(); },
+      ai: async (_req, res) => { res.statusCode = 204; res.end(); },
+    }),
+  );
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const head = await fetch(`${base}/assets/loading%20vid.mp4`, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-type"), "video/mp4");
+    assert.equal(head.headers.get("accept-ranges"), "bytes");
+
+    const partial = await fetch(`${base}/assets/loading%20vid.mp4`, {
+      headers: { Range: "bytes=0-1023" },
+    });
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get("content-type"), "video/mp4");
+    assert.match(partial.headers.get("content-range"), /^bytes 0-1023\/\d+$/);
+    const bytes = new Uint8Array(await partial.arrayBuffer());
+    assert.equal(bytes.length, 1024);
+
+    const invalidRange = await fetch(`${base}/assets/loading%20vid.mp4`, {
+      headers: { Range: "bytes=999999999-" },
+    });
+    assert.equal(invalidRange.status, 416);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+  }
+  count++;
+  console.log(`PASS ${count}. backend serves loading vid.mp4 with video/mp4 MIME and HTTP 206 Range`);
 })();
 
 console.log(`ALL ${count} REGRESSION CHECKS PASSED`);

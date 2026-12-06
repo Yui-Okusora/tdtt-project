@@ -5,6 +5,7 @@ import { safe } from "../ui.js";
 import { iconMarkup } from "../icons.js";
 import { BaseCard, PrimaryButton, TextButton } from "./primitives.js";
 import { evaluateUploadPhoto } from "../services/input-photo-validation.js";
+import { AnalyzingImageLoader } from "./LoadingIndicators.js";
 
 function stageProgress() {
   const labels = ["Số người", "Phong cách", "Ảnh đầu vào"];
@@ -65,6 +66,7 @@ function uploadTile(kind, label, hint, img) {
   return `<section class="px-upload-tile px-demo-tile px-demo-${result.status} ${state.isUploading[kind] ? "is-loading" : ""}" aria-label="${safe(label)}">
     <div class="px-upload-art px-demo-photo-art">
       ${img ? `<img src="${img}" alt="Ảnh vừa tải lên: ${safe(label)}"/>` : `${iconMarkup("cloud-upload")}<span>JPG · PNG · WebP · ảnh thiết bị hỗ trợ</span>`}
+      ${isLoading ? `<div class="px-upload-analyzing-overlay"><div class="px-upload-analyzing-badge">${AnalyzingImageLoader({ className: "px-analyzing-upload-art", label: `AI đang phân tích ${label}` })}</div></div>` : ""}
       ${display ? `<span class="px-demo-image-tag px-demo-image-tag-${result.status}">${tagIcon} ${safe(result.title)}</span>` : ""}
     </div>
     <div class="px-upload-content"><div><strong>${safe(label)}</strong><p>${img ? "Đã tải ảnh · Có thể thay ảnh" : safe(hint)}</p></div></div>

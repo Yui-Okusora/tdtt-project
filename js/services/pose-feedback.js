@@ -21,9 +21,33 @@ export function buildSimilarityCoaching(similarityResult) {
   const pose = currentPose();
   const title = pose ? `Gợi ý điều chỉnh cho “${pose.title}”` : "Gợi ý điều chỉnh tư thế";
   const b = similarityResult?.breakdown || {};
+  const gateReason = similarityResult?.gate_reason;
   const tips = [];
 
-  if (typeof b.pose_alignment === "number" && b.pose_alignment < 75) {
+  if (similarityResult?.has_person === false || gateReason === "no_person_detected") {
+    tips.push("Không phát hiện thấy người trong ảnh chụp — hãy đứng vào khung hình và chụp lại.");
+    if (state.aiAnalysis?.placement_hint) {
+      tips.push(`Vị trí đề xuất trong bối cảnh: ${state.aiAnalysis.placement_hint}.`);
+    }
+    return { title, tips };
+  }
+
+  if (similarityResult?.subject_count_match === false || gateReason === "subject_count_mismatch") {
+    const expected = state.people || 1;
+    tips.push(
+      `Số lượng người trong ảnh chụp chưa khớp với ảnh mẫu (cần ${expected} người) — hãy kiểm tra đủ mọi người trong khung hình rồi chụp lại.`,
+    );
+    if (state.aiAnalysis?.placement_hint) {
+      tips.push(`Vị trí đề xuất trong bối cảnh: ${state.aiAnalysis.placement_hint}.`);
+    }
+    return { title, tips };
+  }
+
+  if (gateReason === "pose_below_minimum") {
+    tips.push(
+      `Bố cục và bối cảnh đã khá khớp, nhưng tư thế tay chân mới đạt ${b.pose_alignment ?? 0}% (cần tối thiểu 70%) — hãy chỉnh lại dáng đứng, vai và vị trí đặt tay theo mẫu.`,
+    );
+  } else if (typeof b.pose_alignment === "number" && b.pose_alignment < 75) {
     tips.push(
       `Tư thế cơ thể & tay chân đang đạt ${b.pose_alignment}% — hãy đối chiếu kỹ hướng nghiêng đầu, vai và vị trí đặt tay trong pose mẫu.`,
     );
@@ -39,9 +63,15 @@ export function buildSimilarityCoaching(similarityResult) {
     );
   }
   if (!tips.length) {
-    tips.push(
-      `Tư thế và bố cục đã khớp rất tốt (${similarityResult?.similarity_score ?? 0}%)! Bạn có thể lưu ngay hoặc thử biểu cảm tự nhiên hơn.`,
-    );
+    if (similarityResult?.passed === false) {
+      tips.push(
+        `Điểm tương đồng đang đạt ${similarityResult?.similarity_score ?? 0}% (cần từ ${similarityResult?.threshold ?? 78}%) — hãy tinh chỉnh thêm tư thế và góc máy để sát ảnh mẫu hơn.`,
+      );
+    } else {
+      tips.push(
+        `Tư thế và bố cục đã khớp rất tốt (${similarityResult?.similarity_score ?? 0}%)! Bạn có thể lưu ngay hoặc thử biểu cảm tự nhiên hơn.`,
+      );
+    }
   }
   if (state.aiAnalysis?.placement_hint) {
     tips.push(`Vị trí đề xuất trong bối cảnh: ${state.aiAnalysis.placement_hint}.`);

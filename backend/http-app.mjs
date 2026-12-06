@@ -1,3 +1,4 @@
+import { createReadStream } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,8 +10,30 @@ const MIME = {
   ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
   ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp",
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".json": "application/json",
+  ".mp4": "video/mp4", ".webm": "video/webm",
   ".webmanifest": "application/manifest+json", ".ico": "image/x-icon",
 };
+
+function parseByteRange(header, size) {
+  if (!header || !size) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(String(header).trim());
+  if (!match || (!match[1] && !match[2])) return { invalid: true };
+  let start;
+  let end;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isInteger(suffix) || suffix <= 0) return { invalid: true };
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  }
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= size || start > end) {
+    return { invalid: true };
+  }
+  return { start, end };
+}
 
 export function addSecurityHeaders(res, { https = process.env.APP_ORIGIN?.startsWith("https://") } = {}) {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -57,10 +80,33 @@ export async function serveFrontend(req, res, path, root = ROOT) {
     const headers = {
       "Content-Type": MIME[extname(full)] || "application/octet-stream",
       "Cache-Control": path === "/sw.js" || path === "/index.html" || path === "/" ? "no-cache" : "public, max-age=3600",
-      "Content-Length": file.size,
+      "Accept-Ranges": "bytes",
     };
+    const range = parseByteRange(req.headers.range, file.size);
+    if (range?.invalid) {
+      res.writeHead(416, { ...headers, "Content-Range": `bytes */${file.size}` });
+      return res.end();
+    }
+    if (range) {
+      const length = range.end - range.start + 1;
+      res.writeHead(206, {
+        ...headers,
+        "Content-Range": `bytes ${range.start}-${range.end}/${file.size}`,
+        "Content-Length": length,
+      });
+      if (req.method === "HEAD") return res.end();
+      const stream = createReadStream(actual, { start: range.start, end: range.end });
+      stream.on("error", () => { if (!res.destroyed) res.destroy(); });
+      return stream.pipe(res);
+    }
+    headers["Content-Length"] = file.size;
     res.writeHead(200, headers);
     if (req.method === "HEAD") return res.end();
+    if (file.size > 512 * 1024) {
+      const stream = createReadStream(actual);
+      stream.on("error", () => { if (!res.destroyed) res.destroy(); });
+      return stream.pipe(res);
+    }
     res.end(await readFile(actual));
   } catch (error) {
     if (error.code === "ENOENT" || error.code === "ENOTDIR") return jsonError(res, 404, "Không tìm thấy tài nguyên.");

@@ -21,6 +21,7 @@ import {
   dateDisplay,
   loadingModal,
 } from "./ui.js";
+import { ensureLoadingVideosPlay } from "./components/LoadingIndicators.js";
 import { renderHome } from "./views/home.js";
 import { renderPoses } from "./views/poses.js";
 import { renderCapture } from "./views/capture.js";
@@ -109,6 +110,7 @@ function render() {
   main.innerHTML = (pages[state.page] || renderHome)();
   document.body.classList.toggle("px-in-camera", state.page === "capture");
   decorateIcons(main);
+  ensureLoadingVideosPlay(main);
   if (state.page === "capture") attachLiveCamera();
   if (state.page === "poses") initPoseCarousel();
 }
@@ -818,6 +820,10 @@ function selectPose(id) {
 async function runCaptureSimilarity() {
   const pose = currentPose();
   if (!pose || !state.capturedPhoto) return;
+  const hasAiComposite = Boolean(
+    state.aiPreviewByPose?.[pose.id] ||
+      (state.previewImage && state.previewImage !== pose.previewUrl),
+  );
   const referenceImage =
     state.aiPreviewByPose?.[pose.id] || state.previewImage || pose.previewUrl;
   if (!referenceImage) return;
@@ -830,6 +836,8 @@ async function runCaptureSimilarity() {
     const res = await evaluateCaptureSimilarity({
       previewImage: referenceImage,
       capturedImage: state.capturedPhoto,
+      expectedPeople: state.people,
+      referenceMode: hasAiComposite ? "composite" : "pose_template",
     });
     state.similarityResult = res;
     const coaching = buildSimilarityCoaching(res);
