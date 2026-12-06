@@ -38,6 +38,9 @@
   color: #6d324b;
   cursor: pointer;
 }
+.px-pose-note-close .px-icon {
+  display: none;
+}
 .px-pose-note-image {
   aspect-ratio: 3/4;
   max-height: min(36dvh, 260px);
