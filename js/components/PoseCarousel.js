@@ -1,5 +1,12 @@
 /** Swipe-enabled pose explorer. Browser scrolling supplies native touch momentum. */
-import { state, poseList, inputsReady } from "../state.js";
+import {
+  state,
+  poseList,
+  inputsReady,
+  INITIAL_VISIBLE_POSES,
+  LOAD_MORE_POSE_STEP,
+  MAX_POSE_LOAD_MORE_CLICKS,
+} from "../state.js";
 import { poseSVG } from "../art.js";
 import { iconMarkup } from "../icons.js";
 import { safe } from "../ui.js";
@@ -32,9 +39,8 @@ function renderSkeletonStage() {
     <div class="px-ai-loading-overlay" role="status" aria-live="polite">
       <div class="px-ai-loading-card">
         ${LoadingVideo({ className: "px-loading-video-pose", label: "Đang phân tích bối cảnh và tìm tư thế" })}
-        <strong>AI đang phân tích bối cảnh &amp; tìm tư thế phù hợp…</strong>
-        <p>System-1 kiểm tra ảnh → Qwen Vision phân tích không gian → RAG xếp hạng pose mẫu.</p>
-        <div class="ai-progress-track" aria-hidden="true"><span></span></div>
+        <strong class="px-thinking-title"><span>AI đang phân tích bối cảnh &amp; tìm tư thế phù hợp</span><span class="px-thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span></strong>
+        <p id="poseThinkingText" class="px-thinking-status">Đang đọc bố cục &amp; ánh sáng ảnh nền…</p>
         <button type="button" class="btn btn-outline px-ai-cancel-btn" data-action="cancel-suggestions">Hủy &amp; quay lại tải ảnh</button>
       </div>
     </div>
@@ -49,7 +55,17 @@ export function PoseCarousel() {
     return `<section class="px-pose-page"><div class="px-pose-heading"><div><p class="px-kicker">AI POSE DISCOVERY</p><h1>Đang tìm tư thế.<br><em>Vui lòng đợi giây lát.</em></h1><p>${state.people} người · ${safe(state.style)} · Đang phân tích ảnh đầu vào</p></div><button class="px-icon-button px-reset-session" type="button" data-action="cancel-suggestions" aria-label="Hủy và quay lại tải ảnh">${iconMarkup("arrow-badge-left")}</button></div>
  ${renderSkeletonStage()}</section>`;
   }
-  const shown = poseList().slice(0, 6); // Up to 6 choices = 2 desktop pages × 3 cards.
+  const allPoses = poseList();
+  const clicks = Math.min(
+    MAX_POSE_LOAD_MORE_CLICKS,
+    Math.max(0, Number(state.poseLoadMoreClicks) || 0),
+  );
+  const visibleLimit = INITIAL_VISIBLE_POSES + clicks * LOAD_MORE_POSE_STEP;
+  const shown = allPoses.slice(0, visibleLimit);
+  const remainingClicks = MAX_POSE_LOAD_MORE_CLICKS - clicks;
+  const remainingPoses = Math.max(0, allPoses.length - shown.length);
+  const canLoadMore = remainingClicks > 0 && remainingPoses > 0;
+  const nextBatch = Math.min(LOAD_MORE_POSE_STEP, remainingPoses);
   const totalPages = Math.max(1, Math.ceil(shown.length / 3));
   state.poseIndex = Math.min(
     Math.max(0, state.poseIndex || 0),
@@ -69,7 +85,11 @@ export function PoseCarousel() {
    )
    .join("")}</div>
  <button type="button" class="px-carousel-arrow" data-action="carousel-next" aria-label="Pose sau">${iconMarkup("arrow-badge-right")}</button></div>
- <div class="px-carousel-bottom"><div class="px-carousel-dots px-dots-desktop" aria-label="Hai trang tư thế">${Array.from({ length: totalPages }, (_, i) => i * 3).map((start, i) => `<button type="button" class="${Math.floor(state.poseIndex / 3) === i ? "is-active" : ""}" data-action="carousel-to" data-index="${start}" aria-label="Trang ${i + 1} / ${totalPages}"></button>`).join("")}</div>
- <div class="px-carousel-dots px-dots-mobile" aria-label="Sáu mẫu tư thế">${shown.map((_, i) => `<button type="button" class="${i === state.poseIndex ? "is-active" : ""}" data-action="carousel-to" data-index="${i}" aria-label="Tư thế ${i + 1} / ${shown.length}"></button>`).join("")}</div>
- <small class="px-carousel-page-number" id="posePageNumber">Trang ${Math.floor(state.poseIndex / 3) + 1} / ${totalPages}</small></div></section>`;
+ <div class="px-carousel-bottom"><div class="px-carousel-dots px-dots-desktop" aria-label="${totalPages} trang tư thế">${Array.from({ length: totalPages }, (_, i) => i * 3).map((start, i) => `<button type="button" class="${Math.floor(state.poseIndex / 3) === i ? "is-active" : ""}" data-action="carousel-to" data-index="${start}" aria-label="Trang ${i + 1} / ${totalPages}"></button>`).join("")}</div>
+ <div class="px-carousel-dots px-dots-mobile" aria-label="${shown.length} mẫu tư thế">${shown.map((_, i) => `<button type="button" class="${i === state.poseIndex ? "is-active" : ""}" data-action="carousel-to" data-index="${i}" aria-label="Tư thế ${i + 1} / ${shown.length}"></button>`).join("")}</div>
+ <small class="px-carousel-page-number" id="posePageNumber">Trang ${Math.floor(state.poseIndex / 3) + 1} / ${totalPages}</small>${
+   canLoadMore
+     ? `<button type="button" class="btn btn-outline px-load-more-poses" data-action="load-more-poses">Xem thêm ${nextBatch} pose (còn ${remainingClicks} lượt)</button>`
+     : ""
+ }</div></section>`;
 }

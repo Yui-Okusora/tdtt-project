@@ -40,10 +40,10 @@ export function closeModal() {
 }
 export function loadingModal(
   title = "Đang xử lý ảnh",
-  text = "AI đang tạo bản xem trước…",
+  text = "Đang đối chiếu tư thế mẫu với khung cảnh…",
 ) {
   showModal(
-    `<div class="ai-loading" role="status" aria-live="polite">${LoadingVideo({ className: "px-loading-video-modal", label: title })}<h2>${safe(title)}</h2><p id="aiLoadingMessage">${safe(text)}</p><div class="ai-progress-track"><span></span></div><button type="button" class="btn btn-outline" data-action="cancel-preview">Hủy xử lý</button></div>`,
+    `<div class="ai-loading" role="status" aria-live="polite">${LoadingVideo({ className: "px-loading-video-modal", label: title })}<h2 class="px-thinking-title"><span>${safe(title)}</span><span class="px-thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span></h2><p id="aiLoadingMessage" class="px-thinking-status">${safe(text)}</p><button type="button" class="btn btn-outline" data-action="cancel-preview">Hủy xử lý</button></div>`,
     "ai-loading-modal",
   );
 }

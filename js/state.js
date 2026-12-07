@@ -2,11 +2,16 @@
 import { POSE_PRESETS } from "./data.js";
 import { areUploadedPhotosValid } from "./services/input-photo-validation.js";
 
+export const INITIAL_VISIBLE_POSES = 6;
+export const LOAD_MORE_POSE_STEP = 3;
+export const MAX_POSE_LOAD_MORE_CLICKS = 2;
+
 export const state = {
   user: null,
   page: "home",
   wizardStep: 1,
   poseIndex: 0,
+  poseLoadMoreClicks: 0,
   people: 2,
   style: "Casual",
   background: "studio",

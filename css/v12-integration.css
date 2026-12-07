@@ -347,3 +347,12 @@
 .px-camera-screen .px-shutter-tabler:active {
   transform: scale(0.92);
 }
+
+.px-load-more-poses {
+  margin-top: 4px;
+  min-height: 38px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+}
