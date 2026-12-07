@@ -68,10 +68,53 @@ check("PoseCarousel renders skeleton cards, centered overlay, and cancel action 
   assert.match(html, /px-ai-loading-overlay/);
   assert.match(html, /<video[^>]+class="px-loading-video"[^>]+src="assets\/loading%20vid\.mp4"/);
   assert.match(html, /<video[^>]+autoplay[^>]+loop[^>]+muted[^>]+playsinline/s);
+  assert.match(html, /px-thinking-title/);
+  assert.match(html, /id="poseThinkingText"[^>]*class="px-thinking-status"/);
+  assert.doesNotMatch(html, /ai-progress-track/);
   assert.match(html, /data-action="cancel-suggestions"/);
   assert.doesNotMatch(html, /pose-svg/);
 
   state.analyzing = false;
+});
+
+// 2b. PoseCarousel shows 6 poses initially + "Xem thêm" button (+3 per click, max 2 clicks = 12)
+check("PoseCarousel shows 6 poses initially and expands 6 -> 9 -> 12 with max 2 load-more clicks", () => {
+  state.people = 2;
+  state.style = "Casual";
+  state.backgroundPhoto = "data:image/png;base64,AA==";
+  state.groupPhoto = "data:image/png;base64,AA==";
+  state.aiValidation = {
+    background: { valid: true },
+    group: { valid: true, validatedPeopleCount: 2 },
+  };
+  state.analyzing = false;
+  state.recommendationsReady = true;
+  state.aiCandidates = Array.from({ length: 12 }, (_, i) => ({
+    id: `pose-${i + 1}`,
+    filename: `pose-${i + 1}.jpg`,
+    title: `Pose ${i + 1}`,
+    description: `Desc ${i + 1}`,
+    previewUrl: "data:image/png;base64,AA==",
+    variant: i % 6,
+  }));
+
+  state.poseLoadMoreClicks = 0;
+  let html = PoseCarousel();
+  assert.equal((html.match(/class="px-carousel-card /g) || []).length, 6);
+  assert.match(html, /data-action="load-more-poses"[^>]*>Xem thêm 3 pose \(còn 2 lượt\)/);
+
+  state.poseLoadMoreClicks = 1;
+  html = PoseCarousel();
+  assert.equal((html.match(/class="px-carousel-card /g) || []).length, 9);
+  assert.match(html, /data-action="load-more-poses"[^>]*>Xem thêm 3 pose \(còn 1 lượt\)/);
+
+  state.poseLoadMoreClicks = 2;
+  html = PoseCarousel();
+  assert.equal((html.match(/class="px-carousel-card /g) || []).length, 12);
+  assert.doesNotMatch(html, /data-action="load-more-poses"/);
+
+  state.poseLoadMoreClicks = 0;
+  state.aiCandidates = [];
 });
 
 // 3. Similarity loading box has pulse/shimmer visual indicators
@@ -172,9 +215,12 @@ await (async () => {
 })();
 
 // 6. Image generation modal uses looping LoadingVideo + backend serves MP4 with Range support
-check("ui.js loadingModal embeds looping LoadingVideo component", () => {
+check("ui.js loadingModal embeds looping LoadingVideo component and thinking text without progress bar", () => {
   const uiJs = read("js/ui.js");
   assert.match(uiJs, /LoadingVideo\(/);
+  assert.match(uiJs, /px-thinking-title/);
+  assert.match(uiJs, /px-thinking-status/);
+  assert.doesNotMatch(uiJs, /ai-progress-track/);
   const videoHtml = LoadingVideo({ className: "px-loading-video-modal", label: "Generating" });
   assert.match(videoHtml, /src="assets\/loading%20vid\.mp4"/);
   assert.match(videoHtml, /\bloop\b/);

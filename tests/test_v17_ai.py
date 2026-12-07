@@ -8,6 +8,7 @@ import base64
 import io
 import json
 import re
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 import time
@@ -22,6 +23,9 @@ WANTED = {
     'normalize_to_jpeg_bytes', '_prepare_similarity_images', '_is_context_overflow',
     '_extract_expected_score', '_extract_expected_pct', '_choice_matches',
     '_bind_subject_tokens', '_strip_pose_location_bias', 'build_qwen_prompt',
+    '_build_anchored_rag_query', 'retrieve_ranked_poses',
+    'ensure_benchmark_table', '_timings_sec_to_ms', 'record_ai_benchmark',
+    '_run_benchmarked_stage', 'get_benchmarks_endpoint',
     'validate_upload_endpoint', 'evaluate_capture_similarity',
     'SimilarityBreakdown', 'CaptureSimilarityResponse', 'ImageValidationResponse',
     '_raise_with_detail', 'preload_llama_model', 'ensure_model_ready',
@@ -32,15 +36,28 @@ for item in TREE.body:
         item.decorator_list = []
         NODES.append(item)
 context = {
-    'asyncio': asyncio, 'base64': base64, 'io': io, 're': re, 'Image': Image,
+    'asyncio': asyncio, 'base64': base64, 'io': io, 'json': json, 're': re, 'uuid': uuid,
+    'Image': Image,
     'UnidentifiedImageError': __import__('PIL').UnidentifiedImageError,
     'HTTPException': HTTPException, 'File': lambda x: None, 'Form': lambda x: None,
     'BaseModel': BaseModel, 'Any': __import__('typing').Any,
+    'Vector': lambda v: v,
+    'DB_SUPPORTS': {'lying', 'seated', 'leaning', 'airborne', 'ground'},
+    'SUPPORT_ALIASES': {'sofa': 'seated', 'couch': 'seated', 'chair': 'seated'},
+    'AI_BENCHMARKS_DDL': 'CREATE TABLE IF NOT EXISTS ai_benchmarks (...);',
+    '_benchmark_table_ready': False,
+    '_benchmark_table_lock': asyncio.Lock(),
     'time': time, 'httpx': httpx,
     '_model_readiness_locks': {}, '_model_readiness_state': {},
     'config': SimpleNamespace(
         router_url='http://mock-router',
         sys1_model='d1-omni-2b',
+        embed_model='bge-m3',
+        rerank_model='bge-reranker-v2-m3',
+        default_top_k=6,
+        enable_live_benchmarks=False,
+        rag_max_cosine_distance=0.65,
+        rerank_min_score=0.15,
         upload_usability_min_score=1.5,
         upload_validate_max_edge=512,
         sys1_choice_min_prob=0.60,
@@ -101,6 +118,7 @@ class Response:
         self._data = data
         self.headers = headers or {}
         self.is_error = status_code >= 400
+        self.is_success = 200 <= status_code < 300
         self.text = json.dumps(data)
         self.request = SimpleNamespace(url='http://mock-router/v1/systemone')
     def json(self): return self._data
@@ -373,6 +391,146 @@ async def test_router_busy_is_preserved():
     print('PASS overload: router busy status, code, and Retry-After are preserved')
 
 
+async def test_retrieve_ranked_poses_keeps_full_top_k_when_below_threshold():
+    # Tier 1 returns 2 rows; Tier 2 returns 4 more; Tier 3 returns 6 more -> total 12 unique poses.
+    # Reranker returns ALL relevance_scores < 0.15 -> must STILL return 12 poses sorted by score!
+    tier1 = [(f'pose_{i}.jpg', f'/tmp/pose_{i}.jpg', {'support': 'ground', 'poses': [f'p{i}']}, 0.2 + i * 0.05) for i in range(2)]
+    tier2 = [(f'pose_{i}.jpg', f'/tmp/pose_{i}.jpg', {'support': 'ground', 'poses': [f'p{i}']}, 0.7 + i * 0.02) for i in range(2, 6)]
+    tier3 = [(f'pose_{i}.jpg', f'/tmp/pose_{i}.jpg', {'support': 'seated', 'poses': [f'p{i}']}, 0.8 + i * 0.01) for i in range(6, 12)]
+
+    class FakeCursor:
+        def __init__(self):
+            self.call_idx = 0
+            self.rows = []
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        async def execute(self, sql, params):
+            self.call_idx += 1
+            if self.call_idx == 1:
+                self.rows = tier1
+            elif self.call_idx == 2:
+                self.rows = tier2
+            elif self.call_idx == 3:
+                self.rows = tier3
+            else:
+                self.rows = []
+        async def fetchall(self):
+            return self.rows
+
+    class FakeConn:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        def cursor(self): return FakeCursor()
+
+    class FakePool:
+        def connection(self): return FakeConn()
+
+    async def fake_pool():
+        return FakePool()
+
+    class FakeClient:
+        async def post(self, url, json, timeout):
+            if url.endswith('/v1/embeddings'):
+                return Response(200, {'data': [{'embedding': [0.1, 0.2, 0.3]}]})
+            if url.endswith('/v1/rerank'):
+                docs = json['documents']
+                return Response(200, {
+                    'results': [
+                        {'index': idx, 'relevance_score': 0.01 + idx * 0.005}
+                        for idx in range(len(docs))
+                    ]
+                })
+            raise AssertionError(f'Unexpected URL: {url}')
+
+    context['get_db_pool'] = fake_pool
+    poses_6 = await context['retrieve_ranked_poses'](
+        FakeClient(),
+        {'subject_count': 2, 'available_supports': ['ground'], 'available_props': []},
+        'Casual',
+        top_k=None,  # defaults to 6
+    )
+    assert len(poses_6) == 6, f'Expected 6 poses by default, got {len(poses_6)}'
+    assert len({p['filename'] for p in poses_6}) == 6
+
+    poses_12 = await context['retrieve_ranked_poses'](
+        FakeClient(),
+        {'subject_count': 2, 'available_supports': ['ground'], 'available_props': []},
+        'Casual',
+        top_k=12,
+    )
+    assert len(poses_12) == 12, f'Expected 12 poses for prefetch, got {len(poses_12)}'
+    assert poses_12[0]['relevance_score'] > poses_12[-1]['relevance_score']
+    print('PASS Stage-1 retrieval: always fills 6 default / 12 prefetch even when all scores < threshold')
+
+
+async def test_benchmark_recording_and_query():
+    inserted = []
+
+    class FakeCursor:
+        def __init__(self):
+            self.last_sql = ''
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        async def execute(self, sql, params=None):
+            self.last_sql = sql
+            if 'INSERT INTO ai_benchmarks' in sql:
+                inserted.append(params)
+        async def fetchall(self):
+            if 'GROUP BY stage' in self.last_sql:
+                return [('stage1_candidates', 2, 2, 0, 412.5, 400.0, 424.0, 425.0)]
+            return [(1, 'bench-1', 'benchmark_tool', 'stage1_candidates', 'ok', 200, 400.0, 390.0, {'total': 390.0}, {'vlm': 'qwen'}, {'candidate_count': 12}, None, '2026-12-07T09:00:00Z')]
+
+    class FakeConn:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        def cursor(self): return FakeCursor()
+
+    class FakePool:
+        def connection(self): return FakeConn()
+
+    async def fake_pool():
+        return FakePool()
+
+    context['get_db_pool'] = fake_pool
+    context['_benchmark_table_ready'] = False
+    context['config'].enable_live_benchmarks = True
+    try:
+        await context['record_ai_benchmark'](
+            stage='stage1_candidates',
+            total_ms=410.25,
+            server_total_ms=395.0,
+            breakdown_ms={'analysis': 200.0, 'retrieval': 195.0, 'total': 395.0},
+            model_info={'vlm': 'qwen-3.5-9b-vision'},
+            meta={'candidate_count': 12},
+            source='live',
+        )
+        assert len(inserted) == 1
+        assert inserted[0][2] == 'stage1_candidates'
+        assert inserted[0][5] == 410.25
+
+        report = await context['get_benchmarks_endpoint'](stage='stage1_candidates', limit=10)
+        assert report['summary'][0]['stage'] == 'stage1_candidates'
+        assert report['summary'][0]['avg_ms'] == 412.5
+        assert len(report['recent']) == 1
+    finally:
+        context['config'].enable_live_benchmarks = False
+    print('PASS benchmark DB: records live timings and queries aggregated ai_benchmarks summary')
+
+
+def test_benchmark_cli_helpers():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.benchmark_ai import extract_timings_ms, format_summary_table, make_synthetic_jpeg
+
+    srv_ms, breakdown = extract_timings_ms({'timings_sec': {'analysis': 0.5, 'retrieval': 0.25, 'total': 0.75, 'image_edge_used': 512}})
+    assert srv_ms == 750.0
+    assert breakdown == {'analysis': 500.0, 'retrieval': 250.0, 'total': 750.0}
+    table = format_summary_table([('stage1_candidates', 3, 3, 0, 510.2, 490.0, 530.5, 532.0)])
+    assert 'stage1_candidates' in table and '510.20' in table
+    assert len(make_synthetic_jpeg('subject', (200, 200, 200))) > 100
+    print('PASS benchmark CLI helpers: timing extraction, synthetic JPEG, and table formatting')
+
+
 if __name__ == '__main__':
     asyncio.run(test_validation())
     asyncio.run(test_similarity_retry_and_model_readiness())
@@ -380,3 +538,6 @@ if __name__ == '__main__':
     test_build_qwen_prompt()
     asyncio.run(test_model_readiness_is_single_flight())
     asyncio.run(test_router_busy_is_preserved())
+    asyncio.run(test_retrieve_ranked_poses_keeps_full_top_k_when_below_threshold())
+    asyncio.run(test_benchmark_recording_and_query())
+    test_benchmark_cli_helpers()

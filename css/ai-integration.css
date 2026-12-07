@@ -137,9 +137,128 @@
   color: var(--px-subtle, #6d5560);
 }
 
-.px-ai-loading-card .ai-progress-track {
-  width: 100%;
-  margin: 6px 0 4px;
+.ai-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.px-thinking-title {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.px-thinking-title > span:first-child {
+  background: linear-gradient(
+    110deg,
+    var(--px-ink, #2a1921) 18%,
+    var(--px-brand, #8c2044) 48%,
+    var(--px-ink, #2a1921) 78%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: pxTextShimmer 2.4s linear infinite;
+}
+
+.px-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 3px;
+}
+
+.px-thinking-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--px-brand, #8c2044);
+  opacity: 0.35;
+  animation: pxThinkingDot 1.2s ease-in-out infinite;
+}
+
+.px-thinking-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.px-thinking-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+.px-thinking-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 22px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--px-brand, #8c2044) 7%, transparent);
+  color: var(--px-subtle, #6d5560);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.px-thinking-status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--px-brand, #8c2044);
+  animation: pxThinkingDot 1.4s ease-in-out infinite;
+}
+
+.px-thinking-status.is-swapping {
+  animation: pxThinkingSwap 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pxTextShimmer {
+  from {
+    background-position: 100% 50%;
+  }
+  to {
+    background-position: -100% 50%;
+  }
+}
+
+@keyframes pxThinkingDot {
+  0%, 80%, 100% {
+    opacity: 0.3;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes pxThinkingSwap {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .px-thinking-title > span:first-child,
+  .px-thinking-dots span,
+  .px-thinking-status::before,
+  .px-thinking-status.is-swapping {
+    animation: none !important;
+  }
+  .px-thinking-title > span:first-child {
+    color: var(--px-ink, #2a1921);
+    background: none;
+  }
 }
 
 .px-ai-cancel-btn {

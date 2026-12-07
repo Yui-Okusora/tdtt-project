@@ -144,7 +144,7 @@ export async function fetchPoseCandidates({
   peopleImage,
   people,
   style,
-  topK = 6,
+  topK = 12,
   includePoseImages = true,
   signal,
 }) {
@@ -175,7 +175,7 @@ export async function loadRecommendations({ people, style, backgroundImage, peop
       peopleImage,
       people,
       style,
-      topK: 6,
+      topK: 12,
       includePoseImages: true,
       signal,
     });

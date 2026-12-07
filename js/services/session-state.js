@@ -140,6 +140,7 @@ function serializeLightState(owner, state) {
     background: state.background || "studio",
     poseId: state.poseId || null,
     poseIndex: Math.max(0, Number(state.poseIndex) || 0),
+    poseLoadMoreClicks: Math.min(2, Math.max(0, Number(state.poseLoadMoreClicks) || 0)),
     recommendationsReady: Boolean(state.recommendationsReady),
     suggestions: Array.isArray(state.suggestions) ? state.suggestions : [],
     aiAnalysis: state.aiAnalysis || null,

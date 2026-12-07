@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,7 +55,8 @@ class PosePipelineConfig:
     embed_model: str = os.getenv("EMBED_MODEL", "bge-m3")
     rerank_model: str = os.getenv("RERANK_MODEL", "bge-reranker-v2-m3")
     router_admin_token: str | None = os.getenv("ROUTER_ADMIN_TOKEN") or None
-    default_top_k: int = int(os.getenv("POSE_TOP_K", "5"))
+    default_top_k: int = max(1, min(24, int(os.getenv("POSE_TOP_K", "6"))))
+    enable_live_benchmarks: bool = os.getenv("ENABLE_LIVE_BENCHMARKS", "true").strip().lower() not in ("0", "false", "no")
     upload_usability_min_score: float = float(os.getenv("UPLOAD_USABILITY_MIN_SCORE", "1.5"))
     upload_validate_max_edge: int = max(256, min(768, int(os.getenv("UPLOAD_VALIDATE_MAX_EDGE", "512"))))
     sys1_choice_min_prob: float = float(os.getenv("SYS1_CHOICE_MIN_PROB", "0.60"))
@@ -275,7 +277,11 @@ async def ensure_model_ready(client: httpx.AsyncClient, model_name: str) -> floa
 async def startup_resources() -> None:
     """Initialize shared resources without switching GPU groups at startup."""
     get_http_client()
-    await get_db_pool()
+    pool = await get_db_pool()
+    try:
+        await ensure_benchmark_table(pool)
+    except Exception as exc:
+        print(f"[PosePlugin Warn] Benchmark table init deferred ({exc})", flush=True)
 
 
 async def shutdown_cleanup() -> None:
@@ -692,7 +698,7 @@ async def retrieve_ranked_poses(
     target_style: str | None,
     top_k: int | None = None,
 ) -> list[dict]:
-    limit = top_k or config.default_top_k
+    limit = max(1, min(24, int(top_k or config.default_top_k)))
     query_text = _build_anchored_rag_query(analysis, target_style)
 
     emb_res = await client.post(
@@ -726,72 +732,62 @@ async def retrieve_ranked_poses(
     supports = [s for s in dict.fromkeys(mapped) if s in DB_SUPPORTS] or ["ground"]
     props = analysis.get("available_props") or []
 
+    rows: list[tuple[Any, ...]] = []
+    seen_filenames: list[str] = []
+
+    async def _collect(cur: Any, sql_where: str, params: tuple[Any, ...]) -> None:
+        remaining = limit - len(rows)
+        if remaining <= 0:
+            return
+        exclude_clause = ""
+        full_params: tuple[Any, ...] = (query_vec, *params)
+        if seen_filenames:
+            exclude_clause = " AND NOT (filename = ANY(%s))"
+            full_params = (*full_params, seen_filenames)
+        full_params = (*full_params, query_vec, remaining)
+        await cur.execute(
+            f"""
+            SELECT filename, image_path, raw_json, (embedding <=> %s) AS distance
+            FROM pose_templates
+            WHERE valid = TRUE AND {sql_where}{exclude_clause}
+            ORDER BY embedding <=> %s
+            LIMIT %s;
+            """,
+            full_params,
+        )
+        for row in await cur.fetchall():
+            if row[0] not in seen_filenames:
+                rows.append(row)
+                seen_filenames.append(row[0])
+
     pool = await get_db_pool()
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
-            await cur.execute(
-                """
-                SELECT filename, image_path, raw_json, (embedding <=> %s) AS distance
-                FROM pose_templates
-                WHERE valid = TRUE
-                  AND count = %s
-                  AND support = ANY(%s)
-                  AND (prop IS NULL OR prop = ANY(%s))
-                ORDER BY embedding <=> %s
-                LIMIT %s;
-                """,
-                (query_vec, subj_count, supports, props, query_vec, limit),
+            await _collect(
+                cur,
+                "count = %s AND support = ANY(%s) AND (prop IS NULL OR prop = ANY(%s))",
+                (subj_count, supports, props),
             )
-            rows = await cur.fetchall()
-
-            if not rows:
-                await cur.execute(
-                    """
-                    SELECT filename, image_path, raw_json, (embedding <=> %s) AS distance
-                    FROM pose_templates
-                    WHERE valid = TRUE AND count = %s AND support = ANY(%s) AND prop IS NULL
-                    ORDER BY embedding <=> %s
-                    LIMIT %s;
-                    """,
-                    (query_vec, subj_count, supports, query_vec, limit),
-                )
-                rows = await cur.fetchall()
-
-            if not rows:
-                await cur.execute(
-                    """
-                    SELECT filename, image_path, raw_json, (embedding <=> %s) AS distance
-                    FROM pose_templates
-                    WHERE valid = TRUE AND count = %s AND prop IS NULL
-                    ORDER BY embedding <=> %s
-                    LIMIT %s;
-                    """,
-                    (query_vec, subj_count, query_vec, limit),
-                )
-                rows = await cur.fetchall()
-
-            if not rows:
-                await cur.execute(
-                    """
-                    SELECT filename, image_path, raw_json, (embedding <=> %s) AS distance
-                    FROM pose_templates
-                    WHERE valid = TRUE AND count = %s
-                    ORDER BY embedding <=> %s
-                    LIMIT %s;
-                    """,
-                    (query_vec, subj_count, query_vec, limit),
-                )
-                rows = await cur.fetchall()
+            await _collect(
+                cur,
+                "count = %s AND support = ANY(%s) AND prop IS NULL",
+                (subj_count, supports),
+            )
+            await _collect(cur, "count = %s AND prop IS NULL", (subj_count,))
+            await _collect(cur, "count = %s", (subj_count,))
 
     if not rows:
         raise HTTPException(status_code=404, detail="No matching pose templates found in database.")
 
-    filtered_rows = [
+    within_dist = [
         r for r in rows
         if r[3] is None or float(r[3]) <= config.rag_max_cosine_distance
     ]
-    if filtered_rows:
-        rows = filtered_rows
+    outside_dist = [
+        r for r in rows
+        if r[3] is not None and float(r[3]) > config.rag_max_cosine_distance
+    ]
+    rows = (within_dist + outside_dist)[:limit]
 
     candidates = [
         {
@@ -834,11 +830,15 @@ async def retrieve_ranked_poses(
                     c for c in scored
                     if c["relevance_score"] is None or float(c["relevance_score"]) >= config.rerank_min_score
                 ]
-                return above_min if above_min else scored[:1]
+                below_min = [
+                    c for c in scored
+                    if c["relevance_score"] is not None and float(c["relevance_score"]) < config.rerank_min_score
+                ]
+                return (above_min + below_min)[:limit]
     except Exception as exc:
         print(f"[PosePlugin Warn] Reranker error ({exc}), keeping pgvector order.", flush=True)
 
-    return candidates
+    return candidates[:limit]
 
 
 async def run_stage1_candidates(
@@ -1281,6 +1281,161 @@ async def evaluate_capture_similarity(
 
 
 # ==============================================================================
+# AI Latency Benchmark Persistence & Reporting (PostgreSQL `ai_benchmarks`)
+# ==============================================================================
+
+AI_BENCHMARKS_DDL = """
+CREATE TABLE IF NOT EXISTS ai_benchmarks (
+  id BIGSERIAL PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'benchmark_tool',
+  stage TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ok',
+  http_status INTEGER,
+  total_ms DOUBLE PRECISION NOT NULL,
+  server_total_ms DOUBLE PRECISION,
+  breakdown_ms JSONB NOT NULL DEFAULT '{}'::jsonb,
+  model_info JSONB NOT NULL DEFAULT '{}'::jsonb,
+  meta JSONB NOT NULL DEFAULT '{}'::jsonb,
+  error_message TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_ai_benchmarks_stage_created
+  ON ai_benchmarks (stage, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_benchmarks_run_id
+  ON ai_benchmarks (run_id);
+"""
+
+_benchmark_table_ready = False
+_benchmark_table_lock = asyncio.Lock()
+
+
+async def ensure_benchmark_table(pool: AsyncConnectionPool | None = None) -> None:
+    global _benchmark_table_ready
+    if _benchmark_table_ready:
+        return
+    async with _benchmark_table_lock:
+        if _benchmark_table_ready:
+            return
+        db_pool = pool or await get_db_pool()
+        async with db_pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(AI_BENCHMARKS_DDL)
+        _benchmark_table_ready = True
+
+
+def _timings_sec_to_ms(timings_sec: dict[str, Any] | None) -> tuple[float | None, dict[str, float]]:
+    if not isinstance(timings_sec, dict):
+        return None, {}
+    breakdown_ms: dict[str, float] = {}
+    for key, val in timings_sec.items():
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            if key in ("retried_at_smaller_size", "image_edge_used"):
+                continue
+            breakdown_ms[key] = round(float(val) * 1000.0, 2)
+    return breakdown_ms.get("total"), breakdown_ms
+
+
+async def record_ai_benchmark(
+    *,
+    stage: str,
+    total_ms: float,
+    status: str = "ok",
+    http_status: int = 200,
+    server_total_ms: float | None = None,
+    breakdown_ms: dict[str, Any] | None = None,
+    model_info: dict[str, Any] | None = None,
+    meta: dict[str, Any] | None = None,
+    error_message: str | None = None,
+    source: str = "live",
+    run_id: str | None = None,
+) -> None:
+    if source == "live" and not getattr(config, "enable_live_benchmarks", True):
+        return
+    try:
+        pool = await get_db_pool()
+        await ensure_benchmark_table(pool)
+        effective_run_id = run_id or f"live-{uuid.uuid4().hex[:12]}"
+        async with pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    INSERT INTO ai_benchmarks (
+                        run_id, source, stage, status, http_status,
+                        total_ms, server_total_ms, breakdown_ms, model_info, meta, error_message
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s);
+                    """,
+                    (
+                        effective_run_id,
+                        source,
+                        stage,
+                        status,
+                        http_status,
+                        round(float(total_ms), 2),
+                        round(float(server_total_ms), 2) if server_total_ms is not None else None,
+                        json.dumps(breakdown_ms or {}),
+                        json.dumps(model_info or {}),
+                        json.dumps(meta or {}),
+                        str(error_message)[:1000] if error_message else None,
+                    ),
+                )
+    except Exception as exc:
+        print(f"[PosePlugin Warn] Benchmark logging skipped ({exc})", flush=True)
+
+
+async def _run_benchmarked_stage(
+    stage: str,
+    model_info: dict[str, Any],
+    meta: dict[str, Any],
+    fn: Any,
+) -> Any:
+    t0 = time.perf_counter()
+    try:
+        result, extra_meta, timings = await fn()
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        server_total_ms, breakdown_ms = _timings_sec_to_ms(timings)
+        await record_ai_benchmark(
+            stage=stage,
+            total_ms=total_ms,
+            status="ok",
+            http_status=200,
+            server_total_ms=server_total_ms if server_total_ms is not None else total_ms,
+            breakdown_ms=breakdown_ms,
+            model_info=model_info,
+            meta={**meta, **extra_meta},
+            source="live",
+        )
+        return result
+    except HTTPException as exc:
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        err_msg = exc.detail.get("message") if isinstance(exc.detail, dict) else str(exc.detail)
+        await record_ai_benchmark(
+            stage=stage,
+            total_ms=total_ms,
+            status="error",
+            http_status=exc.status_code,
+            model_info=model_info,
+            meta=meta,
+            error_message=err_msg,
+            source="live",
+        )
+        raise
+    except Exception as exc:
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        await record_ai_benchmark(
+            stage=stage,
+            total_ms=total_ms,
+            status="error",
+            http_status=500,
+            model_info=model_info,
+            meta=meta,
+            error_message=str(exc),
+            source="live",
+        )
+        raise
+
+
+# ==============================================================================
 # Pluggable FastAPI Router
 # ==============================================================================
 
@@ -1301,65 +1456,85 @@ async def validate_upload_endpoint(
     if not img_bytes or len(img_bytes) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Image must be 1 byte to 10 MB")
 
-    client = get_http_client()
-    await ensure_model_ready(client, config.sys1_model)
-    img_b64 = await asyncio.to_thread(
-        lambda: base64.b64encode(
-            normalize_to_jpeg_bytes(img_bytes, quality=85, max_edge=config.upload_validate_max_edge)
-        ).decode()
+    async def _run() -> tuple[ImageValidationResponse, dict[str, Any], dict[str, float]]:
+        t_start = time.perf_counter()
+        client = get_http_client()
+        preload_wait_sec = await ensure_model_ready(client, config.sys1_model)
+        t_prep = time.perf_counter()
+        img_b64 = await asyncio.to_thread(
+            lambda: base64.b64encode(
+                normalize_to_jpeg_bytes(img_bytes, quality=85, max_edge=config.upload_validate_max_edge)
+            ).decode()
+        )
+        preprocess_sec = round(time.perf_counter() - t_prep, 3)
+        questions = {
+            "valid": {"type": "choice", "instructions": "Is this a readable, clear, real photograph?",
+                      "criteria": {"yes": "Readable photograph", "no": "Blank, corrupt, or unreadable"}},
+            "usability": {"type": "score", "instructions": "Rate visibility, sharpness, and usable content.",
+                          "criteria": ["Unusable", "Poor visibility", "Usable", "Very clear"]},
+        }
+        if kind == "background":
+            questions["has_people"] = {
+                "type": "choice",
+                "instructions": "Is ANY real person (not a painting, poster, mannequin, statue, reflection, or tiny distant passerby) visible in the foreground or midground of this background?",
+                "criteria": {"yes": "Real person visible in foreground or midground", "no": "No real person in foreground or midground"},
+            }
+        else:
+            questions["people_count_match"] = {
+                "type": "choice",
+                "instructions": f"Count the visible people carefully. Are there EXACTLY {people_count} people (not fewer or more)?",
+                "criteria": {"yes": f"Exactly {people_count} people", "no": "Wrong number of people"},
+            }
+            questions["full_body_visible"] = {
+                "type": "choice",
+                "instructions": "For EVERY person, is their body clearly visible from head to at least lower legs/feet without major torso or head cropping (minor foot obstruction by grass, long dress, or bottom edge is acceptable)?",
+                "criteria": {"yes": "Every person clearly visible from head to lower legs/feet", "no": "At least one person has head, torso, or legs heavily cropped or occluded"},
+            }
+
+        payload = {
+            "model": config.sys1_model,
+            "state": "",
+            "images": [f"data:image/jpeg;base64,{img_b64}"],
+            "questions": questions,
+        }
+        t_inf = time.perf_counter()
+        res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=120.0)
+        _raise_with_detail(res, "systemone_validate")
+        inference_sec = round(time.perf_counter() - t_inf, 3)
+        answers = res.json().get("answers") or {}
+
+        def yes(key: str) -> bool:
+            return _choice_matches(answers.get(key), expected="yes", min_prob=config.sys1_choice_min_prob)
+
+        score = round(_extract_expected_score(answers.get("usability"), default=0.0), 2)
+        issues: list[str] = []
+        if not yes("valid"):
+            issues.append("AI không thể xác nhận ảnh rõ nét và hợp lệ.")
+        if score < config.upload_usability_min_score:
+            issues.append("Ảnh quá mờ, tối hoặc khó sử dụng.")
+        if kind == "background":
+            if not _choice_matches(answers.get("has_people"), expected="no", min_prob=config.sys1_choice_min_prob):
+                issues.append("Ảnh nền có người hoặc AI không thể xác nhận nền trống.")
+        else:
+            if not yes("people_count_match"):
+                issues.append(f"Ảnh cần có đúng {people_count} người.")
+            if not yes("full_body_visible"):
+                issues.append("Cần nhìn rõ toàn thân tất cả mọi người từ đầu đến chân.")
+        out = ImageValidationResponse(valid=not issues, usability_score=score, issues=issues)
+        timings = {
+            "preprocess": preprocess_sec,
+            "preload_wait": float(preload_wait_sec or 0.0),
+            "inference": inference_sec,
+            "total": round(time.perf_counter() - t_start, 3),
+        }
+        return out, {"valid": out.valid, "usability_score": out.usability_score}, timings
+
+    return await _run_benchmarked_stage(
+        "stage0_validate",
+        {"sys1": config.sys1_model},
+        {"kind": kind, "people_count": people_count},
+        _run,
     )
-    questions = {
-        "valid": {"type": "choice", "instructions": "Is this a readable, clear, real photograph?",
-                  "criteria": {"yes": "Readable photograph", "no": "Blank, corrupt, or unreadable"}},
-        "usability": {"type": "score", "instructions": "Rate visibility, sharpness, and usable content.",
-                      "criteria": ["Unusable", "Poor visibility", "Usable", "Very clear"]},
-    }
-    if kind == "background":
-        questions["has_people"] = {
-            "type": "choice",
-            "instructions": "Is ANY real person (not a painting, poster, mannequin, statue, reflection, or tiny distant passerby) visible in the foreground or midground of this background?",
-            "criteria": {"yes": "Real person visible in foreground or midground", "no": "No real person in foreground or midground"},
-        }
-    else:
-        questions["people_count_match"] = {
-            "type": "choice",
-            "instructions": f"Count the visible people carefully. Are there EXACTLY {people_count} people (not fewer or more)?",
-            "criteria": {"yes": f"Exactly {people_count} people", "no": "Wrong number of people"},
-        }
-        questions["full_body_visible"] = {
-            "type": "choice",
-            "instructions": "For EVERY person, is their body clearly visible from head to at least lower legs/feet without major torso or head cropping (minor foot obstruction by grass, long dress, or bottom edge is acceptable)?",
-            "criteria": {"yes": "Every person clearly visible from head to lower legs/feet", "no": "At least one person has head, torso, or legs heavily cropped or occluded"},
-        }
-
-    payload = {
-        "model": config.sys1_model,
-        "state": "",
-        "images": [f"data:image/jpeg;base64,{img_b64}"],
-        "questions": questions,
-    }
-    res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=120.0)
-    _raise_with_detail(res, "systemone_validate")
-    answers = res.json().get("answers") or {}
-
-    def yes(key: str) -> bool:
-        return _choice_matches(answers.get(key), expected="yes", min_prob=config.sys1_choice_min_prob)
-
-    score = round(_extract_expected_score(answers.get("usability"), default=0.0), 2)
-    issues: list[str] = []
-    if not yes("valid"):
-        issues.append("AI không thể xác nhận ảnh rõ nét và hợp lệ.")
-    if score < config.upload_usability_min_score:
-        issues.append("Ảnh quá mờ, tối hoặc khó sử dụng.")
-    if kind == "background":
-        if not _choice_matches(answers.get("has_people"), expected="no", min_prob=config.sys1_choice_min_prob):
-            issues.append("Ảnh nền có người hoặc AI không thể xác nhận nền trống.")
-    else:
-        if not yes("people_count_match"):
-            issues.append(f"Ảnh cần có đúng {people_count} người.")
-        if not yes("full_body_visible"):
-            issues.append("Cần nhìn rõ toàn thân tất cả mọi người từ đầu đến chân.")
-    return ImageValidationResponse(valid=not issues, usability_score=score, issues=issues)
 
 
 @pose_router.post("/pose-candidates", response_model=Stage1CandidatesResponse)
@@ -1374,13 +1549,23 @@ async def stage1_pose_candidates_endpoint(
     """Stage 1 (Steps 1-3): Validate inputs, analyze scene/subject, return ranked pose options."""
     bg_bytes = await background.read()
     subj_bytes = await subject.read()
-    return await run_stage1_candidates(
-        bg_bytes=bg_bytes,
-        subj_bytes=subj_bytes,
-        people_count=people_count,
-        target_style=target_style,
-        top_k=top_k,
-        include_pose_images=include_pose_images,
+
+    async def _run() -> tuple[Stage1CandidatesResponse, dict[str, Any], dict[str, float]]:
+        res = await run_stage1_candidates(
+            bg_bytes=bg_bytes,
+            subj_bytes=subj_bytes,
+            people_count=people_count,
+            target_style=target_style,
+            top_k=top_k,
+            include_pose_images=include_pose_images,
+        )
+        return res, {"candidate_count": len(res.candidate_poses)}, res.timings_sec
+
+    return await _run_benchmarked_stage(
+        "stage1_candidates",
+        {"vlm": config.vlm_model, "embed": config.embed_model, "rerank": config.rerank_model},
+        {"people_count": people_count, "target_style": target_style, "top_k": top_k},
+        _run,
     )
 
 
@@ -1406,15 +1591,29 @@ async def stage2_preview_endpoint(
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=422, detail=f"Invalid analysis_json: {exc}") from exc
 
-    return await run_stage2_preview(
-        bg_bytes=bg_bytes,
-        subj_bytes=subj_bytes,
-        selected_pose_filename=selected_pose_filename,
-        analysis=parsed_analysis,
-        target_style=target_style,
-        cfg_scale=cfg_scale,
-        steps=steps,
-        max_edge=max_edge,
+    async def _run() -> tuple[Stage2PreviewResponse, dict[str, Any], dict[str, float]]:
+        res = await run_stage2_preview(
+            bg_bytes=bg_bytes,
+            subj_bytes=subj_bytes,
+            selected_pose_filename=selected_pose_filename,
+            analysis=parsed_analysis,
+            target_style=target_style,
+            cfg_scale=cfg_scale,
+            steps=steps,
+            max_edge=max_edge,
+        )
+        return res, {}, res.timings_sec
+
+    return await _run_benchmarked_stage(
+        "stage2_preview",
+        {"image_edit": "router:/v1/images/edits"},
+        {
+            "selected_pose_filename": selected_pose_filename,
+            "target_style": target_style,
+            "steps": steps,
+            "max_edge": max_edge,
+        },
+        _run,
     )
 
 
@@ -1430,12 +1629,124 @@ async def stage3_similarity_endpoint(
         raise HTTPException(status_code=422, detail="expected_people must be between 1 and 4.")
     preview_bytes = await preview_image.read()
     captured_bytes = await captured_image.read()
-    return await evaluate_capture_similarity(
-        preview_bytes=preview_bytes,
-        captured_bytes=captured_bytes,
-        expected_people=expected_people,
-        reference_mode=reference_mode,
+
+    async def _run() -> tuple[CaptureSimilarityResponse, dict[str, Any], dict[str, float]]:
+        res = await evaluate_capture_similarity(
+            preview_bytes=preview_bytes,
+            captured_bytes=captured_bytes,
+            expected_people=expected_people,
+            reference_mode=reference_mode,
+        )
+        return (
+            res,
+            {
+                "similarity_score": res.similarity_score,
+                "passed": res.passed,
+                "gate_reason": res.gate_reason,
+            },
+            res.timings_sec,
+        )
+
+    return await _run_benchmarked_stage(
+        "stage3_similarity",
+        {"sys1": config.sys1_model},
+        {"expected_people": expected_people, "reference_mode": reference_mode},
+        _run,
     )
+
+
+@pose_router.get("/benchmarks")
+async def get_benchmarks_endpoint(
+    stage: str | None = None,
+    source: str | None = None,
+    run_id: str | None = None,
+    limit: int = 50,
+):
+    """Returns aggregated AI latency statistics and recent rows from `ai_benchmarks`."""
+    clamped_limit = max(1, min(200, limit))
+    clauses: list[str] = []
+    params: list[Any] = []
+    if stage:
+        clauses.append("stage = %s")
+        params.append(stage.strip())
+    if source:
+        clauses.append("source = %s")
+        params.append(source.strip())
+    if run_id:
+        clauses.append("run_id = %s")
+        params.append(run_id.strip())
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    pool = await get_db_pool()
+    await ensure_benchmark_table(pool)
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"""
+                SELECT
+                    stage,
+                    COUNT(*)::int AS total_runs,
+                    COUNT(*) FILTER (WHERE status = 'ok')::int AS ok_runs,
+                    COUNT(*) FILTER (WHERE status <> 'ok')::int AS error_runs,
+                    ROUND(AVG(total_ms)::numeric, 2)::float AS avg_ms,
+                    ROUND(MIN(total_ms)::numeric, 2)::float AS min_ms,
+                    ROUND((PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY total_ms))::numeric, 2)::float AS p95_ms,
+                    ROUND(MAX(total_ms)::numeric, 2)::float AS max_ms
+                FROM ai_benchmarks
+                {where_sql}
+                GROUP BY stage
+                ORDER BY stage;
+                """,
+                tuple(params),
+            )
+            summary_rows = await cur.fetchall()
+
+            await cur.execute(
+                f"""
+                SELECT id, run_id, source, stage, status, http_status,
+                       total_ms, server_total_ms, breakdown_ms, model_info, meta, error_message, created_at
+                FROM ai_benchmarks
+                {where_sql}
+                ORDER BY created_at DESC, id DESC
+                LIMIT %s;
+                """,
+                (*params, clamped_limit),
+            )
+            recent_rows = await cur.fetchall()
+
+    return {
+        "summary": [
+            {
+                "stage": r[0],
+                "total_runs": r[1],
+                "ok_runs": r[2],
+                "error_runs": r[3],
+                "avg_ms": r[4],
+                "min_ms": r[5],
+                "p95_ms": r[6],
+                "max_ms": r[7],
+            }
+            for r in summary_rows
+        ],
+        "recent": [
+            {
+                "id": r[0],
+                "run_id": r[1],
+                "source": r[2],
+                "stage": r[3],
+                "status": r[4],
+                "http_status": r[5],
+                "total_ms": r[6],
+                "server_total_ms": r[7],
+                "breakdown_ms": r[8],
+                "model_info": r[9],
+                "meta": r[10],
+                "error_message": r[11],
+                "created_at": r[12].isoformat() if hasattr(r[12], "isoformat") else r[12],
+            }
+            for r in recent_rows
+        ],
+    }
 
 
 

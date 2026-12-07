@@ -16,6 +16,7 @@ export function sameOrigin(req, expectedOrigin = process.env.APP_ORIGIN) {
 /** Explicit HTTP method contract for every public endpoint. */
 export const AI_METHODS = Object.freeze({
   "/api/v1/health": "GET",
+  "/api/v1/benchmarks": "GET",
   "/api/v1/validate-upload": "POST",
   "/api/v1/pose-candidates": "POST",
   "/api/v1/preview": "POST",

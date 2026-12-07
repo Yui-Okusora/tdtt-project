@@ -9,6 +9,9 @@ import {
   inputsReady,
   canEnter,
   pageNames,
+  INITIAL_VISIBLE_POSES,
+  LOAD_MORE_POSE_STEP,
+  MAX_POSE_LOAD_MORE_CLICKS,
 } from "./state.js";
 import { iconMarkup, decorateIcons } from "./icons.js";
 import { poseSVG } from "./art.js";
@@ -330,6 +333,12 @@ async function enterStudio(user, { restore = false } = {}) {
       }
       if ("poseId" in saved) state.poseId = saved.poseId || null;
       if (typeof saved.poseIndex === "number") state.poseIndex = saved.poseIndex;
+      if (typeof saved.poseLoadMoreClicks === "number") {
+        state.poseLoadMoreClicks = Math.min(
+          MAX_POSE_LOAD_MORE_CLICKS,
+          Math.max(0, saved.poseLoadMoreClicks),
+        );
+      }
       if (typeof saved.recommendationsReady === "boolean") {
         state.recommendationsReady = saved.recommendationsReady;
       }
@@ -470,6 +479,7 @@ function invalidateInputValidation(kind) {
 }
 function resetRecommendations({ clearValidation = false } = {}) {
   state.poseIndex = 0;
+  state.poseLoadMoreClicks = 0;
   state.recommendationsReady = false;
   state.suggestions = [];
   if (clearValidation) {
@@ -642,8 +652,51 @@ function formatCandidateDescription(cand, analysis) {
   );
 }
 
+const STAGE1_THINKING_MESSAGES = [
+  "Đang đọc bố cục & ánh sáng ảnh nền…",
+  "Đang nhận diện số người & trang phục…",
+  "Đang tìm kiếm pose tương thích trong kho mẫu…",
+  "Đang xếp hạng các tư thế phù hợp nhất…",
+];
+const STAGE2_THINKING_MESSAGES = [
+  "Đang đối chiếu tư thế mẫu với khung cảnh…",
+  "Đang giữ nguyên khuôn mặt & trang phục chủ thể…",
+  "Đang hòa trộn ánh sáng & đổ bóng tự nhiên…",
+  "Đang hoàn thiện ảnh ghép độ nét cao…",
+];
+const thinkingTimers = new Map();
+
+function stopThinkingTextCycle(key) {
+  const timer = thinkingTimers.get(key);
+  if (timer) {
+    clearInterval(timer);
+    thinkingTimers.delete(key);
+  }
+}
+
+function startThinkingTextCycle(key, selector, messages) {
+  stopThinkingTextCycle(key);
+  if (!Array.isArray(messages) || !messages.length) return;
+  let idx = 0;
+  const applyText = () => {
+    const el = document.querySelector(selector);
+    if (!el) return;
+    el.textContent = messages[idx % messages.length];
+    el.classList.remove("is-swapping");
+    void el.offsetWidth;
+    el.classList.add("is-swapping");
+  };
+  applyText();
+  const timer = setInterval(() => {
+    idx += 1;
+    applyText();
+  }, 2600);
+  thinkingTimers.set(key, timer);
+}
+
 let suggestionsController = null;
 function cancelSuggestions() {
+  stopThinkingTextCycle("stage1");
   suggestionsController?.abort();
   suggestionsController = null;
   state.analyzing = false;
@@ -670,9 +723,12 @@ async function requestSuggestions() {
   const ctrl = new AbortController();
   suggestionsController = ctrl;
   state.analyzing = true;
+  state.poseIndex = 0;
+  state.poseLoadMoreClicks = 0;
   state.aiValidationError = null;
   state.recommendationsReady = true;
   navigate("poses");
+  startThinkingTextCycle("stage1", "#poseThinkingText", STAGE1_THINKING_MESSAGES);
 
   try {
     const res = await fetchPoseCandidates({
@@ -680,7 +736,7 @@ async function requestSuggestions() {
       peopleImage: state.groupPhoto,
       people: state.people,
       style: state.style,
-      topK: 6,
+      topK: 12,
       includePoseImages: true,
       signal: ctrl.signal,
     });
@@ -716,6 +772,7 @@ async function requestSuggestions() {
     toast("AI backend chưa sẵn sàng, đang hiển thị bộ pose mẫu cục bộ.");
   } finally {
     if (suggestionsController === ctrl) {
+      stopThinkingTextCycle("stage1");
       suggestionsController = null;
       state.analyzing = false;
       persistSession({ syncMedia: true });
@@ -751,11 +808,10 @@ async function showPosePreview(id, { forceRegenerate = false } = {}) {
     "AI đang ghép ảnh với tư thế",
     `Đang thử ${pose.title} với ảnh toàn thân của bạn…`,
   );
-  const slowTimer = setTimeout(() => {
-    if (state.pendingPreview === ctrl && $("#aiLoadingMessage"))
-      $("#aiLoadingMessage").textContent =
-        "AI diffusion đang dựng ánh sáng & tư thế (có thể mất 15–60 giây). Bạn có thể tiếp tục chờ hoặc hủy.";
-  }, 6500);
+  startThinkingTextCycle("stage2", "#aiLoadingMessage", [
+    `Đang thử ${pose.title} với ảnh toàn thân của bạn…`,
+    ...STAGE2_THINKING_MESSAGES,
+  ]);
   try {
     const previewRes = await previewPose({
       poseId: id,
@@ -790,11 +846,12 @@ async function showPosePreview(id, { forceRegenerate = false } = {}) {
       `<h2>Chưa thể xem trước ảnh</h2><p>${safe(error.message || "Chức năng xem trước tạm thời chưa khả dụng. Bạn vẫn có thể chọn tư thế và tiếp tục chụp.")}</p><div class="modal-actionbar"><button class="btn btn-outline" data-action="modal-close">Đóng</button><button class="btn btn-outline" data-action="retry-preview" data-id="${safe(id)}">Thử lại</button><button class="btn btn-primary" data-action="select-pose" data-id="${safe(id)}">Chọn pose & chụp</button></div>`,
     );
   } finally {
-    clearTimeout(slowTimer);
+    stopThinkingTextCycle("stage2");
     if (state.pendingPreview === ctrl) state.pendingPreview = null;
   }
 }
 function cancelPreview() {
+  stopThinkingTextCycle("stage2");
   state.pendingPreview?.abort();
   state.pendingPreview = null;
   closeModal();
@@ -1091,6 +1148,21 @@ main.addEventListener("click", async (event) => {
     case "carousel-to":
       moveCarousel(0, Number(button.dataset.index));
       break;
+    case "load-more-poses": {
+      const currentClicks = Math.min(
+        MAX_POSE_LOAD_MORE_CLICKS,
+        Math.max(0, Number(state.poseLoadMoreClicks) || 0),
+      );
+      const total = poseList().length;
+      const prevVisible = INITIAL_VISIBLE_POSES + currentClicks * LOAD_MORE_POSE_STEP;
+      if (currentClicks < MAX_POSE_LOAD_MORE_CLICKS && prevVisible < total) {
+        state.poseLoadMoreClicks = currentClicks + 1;
+        state.poseIndex = prevVisible;
+        persistSession({ syncMedia: false });
+        render();
+      }
+      break;
+    }
     case "open-pose-detail":
       showLocalPoseExample(button.dataset.id);
       break;

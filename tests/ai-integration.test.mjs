@@ -42,6 +42,17 @@ async function startTestServers() {
       return;
     }
 
+    if (req.url === "/api/v1/benchmarks" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          summary: [{ stage: "stage1_candidates", total_runs: 1, ok_runs: 1, error_runs: 0, avg_ms: 420.0, min_ms: 420.0, p95_ms: 420.0, max_ms: 420.0 }],
+          recent: [],
+        }),
+      );
+      return;
+    }
+
     if (req.url === "/api/v1/pose-candidates" && req.method === "POST") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
@@ -159,17 +170,22 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
   const health = await checkAiHealth();
   assert.equal(health.status, "ok");
 
-  // Stage 1: Pose candidates
+  // Stage 1: Pose candidates (default prefetch topK = 12)
   const stage1 = await fetchPoseCandidates({
     backgroundImage: TINY_PNG_DATA_URL,
     peopleImage: TINY_PNG_DATA_URL,
     people: 2,
     style: "Casual",
-    topK: 6,
+    topK: 12,
   });
   assert.equal(stage1.candidate_poses.length, 1);
   assert.equal(stage1.candidate_poses[0].filename, "casual_pose_2_person_001265.jpg");
   assert.match(srv.received.at(-1).contentType, /multipart\/form-data/);
+
+  const benchRes = await fetch(`${srv.gatewayUrl}/api/v1/benchmarks`);
+  assert.equal(benchRes.status, 200);
+  const benchData = await benchRes.json();
+  assert.equal(benchData.summary[0].stage, "stage1_candidates");
 
   // Populate frontend state as app.js does
   state.backgroundPhoto = TINY_PNG_DATA_URL;
