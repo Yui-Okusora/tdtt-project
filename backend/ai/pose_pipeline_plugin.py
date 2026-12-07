@@ -554,13 +554,20 @@ def _parse_vlm_json(content: str, forced_count: int | None = None) -> dict:
 async def validate_inputs(client: httpx.AsyncClient, bg_b64: str, subj_b64: str) -> dict:
     await ensure_model_ready(client, config.sys1_model)
     payload = {
-        "model": config.sys1_model,
-        "state": [
-            {"type": "text", "text": "Image 1 (background scene):"},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{bg_b64}"}},
-            {"type": "text", "text": "Image 2 (subject reference):"},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{subj_b64}"}},
-        ],
+        "model": "d1-2b",
+        "state": {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Image 1 (background scene):"},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{bg_b64}"}},
+                        {"type": "text", "text": "Image 2 (subject reference):"},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{subj_b64}"}},
+                    ],
+                }
+            ]
+        },
         "questions": {
             "bg_valid": {
                 "type": "choice",
