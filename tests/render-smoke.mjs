@@ -16,13 +16,15 @@ test(
   (MainLayout().match(/class="px-tab/g) || []).length === 3,
 );
 test(
-  "wizard: 4 person options",
-  (CreateSessionWizard().match(/data-action="set-count"/g) || []).length === 4,
+  "wizard: 4 person options without hero banner",
+  (CreateSessionWizard().match(/data-action="set-count"/g) || []).length === 4 &&
+    !CreateSessionWizard().includes("px-home-hero"),
 );
 state.wizardStep = 2;
 test(
-  "wizard: 6 visual styles",
-  (CreateSessionWizard().match(/data-action="set-style"/g) || []).length === 6,
+  "wizard: 6 text-only visual styles",
+  (CreateSessionWizard().match(/data-action="set-style"/g) || []).length === 6 &&
+    !CreateSessionWizard().includes("<img "),
 );
 state.wizardStep = 3;
 test(
@@ -63,12 +65,11 @@ test(
   (PoseCarousel().match(/aria-label="Tư thế [1-6] \/ 6"/g) || []).length === 6,
 );
 test(
-  "pose: full-screen modal sticky CTA",
-  PoseDetailModal("duo-side").includes("px-detail-sticky"),
-);
-test(
-  "pose: optional AI preview remains available",
-  PoseDetailModal("duo-side").includes('data-action="preview-pose"'),
+  "pose: full-screen modal sticky CTA without title, prompt, or preview button",
+  PoseDetailModal("duo-side").includes("px-detail-sticky") &&
+    !PoseDetailModal("duo-side").includes("<h2>") &&
+    !PoseDetailModal("duo-side").includes("px-detail-tip") &&
+    !PoseDetailModal("duo-side").includes('data-action="preview-pose"'),
 );
 state.poseId = "duo-side";
 state.camera.stream = {};
@@ -90,9 +91,9 @@ test(
     !CameraScreen().includes("px-guide-svg"),
 );
 test(
-  "camera: capture, flip and file fallback",
-  ["capture-photo", "flip-camera", "open-file"].every((a) =>
+  "camera: capture, flip, realtime skeleton toggle, and file fallback",
+  ["capture-photo", "flip-camera", "open-file", "toggle-realtime-pose"].every((a) =>
     CameraScreen().includes(`data-action="${a}"`),
-  ),
+  ) && CameraScreen().includes('id="poseSkeletonCanvas"'),
 );
 console.log(`PASS: ${checks.length} component checks`);

@@ -1,6 +1,5 @@
 /** 3-stage guided session creation. Inputs and selected config remain in state.js. */
 import { state, inputsReady } from "../state.js";
-import { guidePhoto } from "../data/quick-guide.js";
 import { safe } from "../ui.js";
 import { iconMarkup } from "../icons.js";
 import { BaseCard, PrimaryButton, TextButton } from "./primitives.js";
@@ -22,27 +21,18 @@ function peopleStep() {
   });
 }
 function styleStep() {
-  const styles = [
-    ["Casual", ""],
-    ["Fashion", ""],
-    ["JoJo", ""],
-    ["Sporty", ""],
-    ["Funny", ""],
-    ["Cool", ""],
-  ];
+  const styles = ["Casual", "Fashion", "JoJo", "Sporty", "Funny", "Cool"];
   return BaseCard({
     eyebrow: "02 / PHONG CÁCH",
     title: "Bạn muốn bộ ảnh mang cảm giác nào?",
     body: `
- <p class="px-stage-hint">Chạm vào hình minh họa phù hợp với cá tính của nhóm.</p>
+ <p class="px-stage-hint">Chạm vào phong cách phù hợp với cá tính của nhóm.</p>
  <div class="px-visual-style-grid">${styles
    .map(
-     ([
+     (
        name,
-       caption,
-     ]) => `<button type="button" class="px-visual-style ${state.style === name ? "is-selected" : ""}" data-action="set-style" data-style="${name}" aria-pressed="${state.style === name}" aria-label="Chọn phong cách ${name}">
- <img src="${guidePhoto(name, state.people)}" alt="Ví dụ tạo dáng ${name} cho ${state.people} người" loading="lazy"/>
- <span class="px-style-caption"><strong>${name}</strong><small>${caption}</small>${state.style === name ? iconMarkup("checkbox") : ""}</span></button>`,
+     ) => `<button type="button" class="px-visual-style px-visual-style-text-only ${state.style === name ? "is-selected" : ""}" data-action="set-style" data-style="${name}" aria-pressed="${state.style === name}" aria-label="Chọn phong cách ${name}">
+ <span class="px-style-caption"><strong>${name}</strong>${state.style === name ? iconMarkup("checkbox") : ""}</span></button>`,
    )
    .join("")}</div>
  <div class="px-stage-footer">${TextButton({ label: "Quay lại", action: "wizard-back" })}${PrimaryButton({ label: "Chuẩn bị ảnh", action: "wizard-next" })}</div>`,
@@ -116,7 +106,6 @@ export function CreateSessionWizard() {
   const stage =
     [peopleStep, styleStep, uploadStep][state.wizardStep - 1] || peopleStep;
   return `<div class="px-home-page">
-  ${state.wizardStep === 1 ? `<div class="px-home-hero"><div><p class="px-kicker">Chụp ngay không bay 5tr</p><h1>Pose bá đạo điểm nhấn tự tạo<br><em>Pose duyên dáng đáng bỏ công</em></h1></div></div>` : ""}
   <div class="px-wizard-shell"><div class="px-wizard-top"><div><span class="px-eyebrow">TẠO BUỔI CHỤP MỚI</span><h2>Mình bắt đầu nhé?</h2></div><span class="px-step-count">Bước ${state.wizardStep} / 3</span></div>
   ${stageProgress()}${stage()}</div>
  </div>`;

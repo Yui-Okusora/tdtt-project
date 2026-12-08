@@ -1,9 +1,8 @@
-/* PoseXimi centralized design tokens. Only edit theme declarations below to add palettes.
-   Base CSS and page layouts remain unchanged. Loaded AFTER theme.css/v31.css. */
+/* PoseXimi centralized design tokens — locked to Pink Rose palette and Be Vietnam Pro font. */
 :root {
-  --font-body: "DM Sans", sans-serif;
-  --font-heading: "Plus Jakarta Sans", sans-serif;
-  --font-brand: "Plus Jakarta Sans", sans-serif;
+  --font-body: "Be Vietnam Pro", Arial, sans-serif;
+  --font-heading: "Be Vietnam Pro", Arial, sans-serif;
+  --font-brand: "Be Vietnam Pro", Arial, sans-serif;
   --accent: #8c2044;
   --accent-strong: #711835;
   --surface: #fffdfa;
@@ -26,63 +25,6 @@
   );
   --button-gradient: linear-gradient(110deg, #9a2850, #7d1c3d);
   --hero-ink: #78213d;
-}
-:root[data-palette="lilac"] {
-  --accent: #6752af;
-  --accent-strong: #443184;
-  --surface: #fcfaff;
-  --surface-soft: #ece5ff;
-  --page: #f8f6ff;
-  --text-main: #302844;
-  --text-soft: #817491;
-  --stroke: #e2d9ef;
-  --hero-gradient: linear-gradient(115deg, #eee7ff, #f9f2fc, #e1d8f9);
-  --login-gradient: linear-gradient(148deg, #8570c8, #6955b0, #453483);
-  --button-gradient: linear-gradient(110deg, #8462c2, #59449f);
-  --hero-ink: #514090;
-}
-:root[data-palette="matcha"] {
-  --accent: #496a57;
-  --accent-strong: #2d5140;
-  --surface: #fbfcf5;
-  --surface-soft: #e4f0e4;
-  --page: #f6f9f3;
-  --text-main: #263c31;
-  --text-soft: #6c8475;
-  --stroke: #d8e4d8;
-  --hero-gradient: linear-gradient(115deg, #e1eddc, #f5f8e9, #dbeacf);
-  --login-gradient: linear-gradient(148deg, #6d9678, #496f59, #2f5541);
-  --button-gradient: linear-gradient(110deg, #62866b, #365b43);
-  --hero-ink: #31543a;
-}
-:root[data-palette="apricot"] {
-  --accent: #a74e42;
-  --accent-strong: #81362f;
-  --surface: #fffaf4;
-  --surface-soft: #ffe9da;
-  --page: #fff8f2;
-  --text-main: #482d28;
-  --text-soft: #967770;
-  --stroke: #eeddd1;
-  --hero-gradient: linear-gradient(115deg, #ffeadc, #fff7ed, #f8d6c7);
-  --login-gradient: linear-gradient(148deg, #d78167, #bb6553, #8d413d);
-  --button-gradient: linear-gradient(110deg, #bd6954, #994539);
-  --hero-ink: #893c35;
-}
-:root[data-font="sweet"] {
-  --font-body: "Quicksand", sans-serif;
-  --font-heading: "Quicksand", sans-serif;
-  --font-brand: "Coiny", cursive;
-}
-:root[data-font="editorial"] {
-  --font-body: "Be Vietnam Pro", sans-serif;
-  --font-heading: "Bricolage Grotesque", sans-serif;
-  --font-brand: "Bricolage Grotesque", sans-serif;
-}
-:root[data-font="fashion"] {
-  --font-body: "Be Vietnam Pro", sans-serif;
-  --font-heading: "Fraunces", serif;
-  --font-brand: "Fraunces", serif;
 }
 :root {
   --bg: var(--page);

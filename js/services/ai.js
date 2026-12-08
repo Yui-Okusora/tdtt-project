@@ -11,6 +11,8 @@ export const API_CONFIG = {
   validateEndpoint: "/api/v1/validate-upload",
   previewEndpoint: "/api/v1/preview",
   similarityEndpoint: "/api/v1/similarity",
+  poseSkeletonEndpoint: "/api/v1/pose-skeleton",
+  validateSkeletonEndpoint: "/api/v1/validate-skeleton",
   healthEndpoint: "/api/v1/health",
   candidatesTimeoutMs: 180_000,
   previewTimeoutMs: 600_000,
@@ -397,5 +399,46 @@ export async function validateSingleImage({ image, kind, peopleCount, signal }) 
   return await postFormData(API_CONFIG.validateEndpoint, form, {
     signal,
     timeoutMs: 60_000,
+  });
+}
+
+/**
+ * Extract 17-keypoint COCO skeleton(s) via backend CPU YOLO11n-pose.
+ */
+export async function extractPoseSkeleton({
+  image,
+  peopleCount,
+  signal,
+  timeoutMs = 15_000,
+}) {
+  const blob = await imageSourceToBlob(image);
+  const form = new FormData();
+  form.append("image", blob, "frame.jpg");
+  if (peopleCount != null) form.append("people_count", String(peopleCount));
+
+  return await postFormData(API_CONFIG.poseSkeletonEndpoint, form, {
+    signal,
+    timeoutMs,
+  });
+}
+
+/**
+ * Validate live skeleton against reference skeleton via System-1 model.
+ */
+export async function validatePoseSkeleton({
+  referenceSkeleton,
+  liveSkeleton,
+  peopleCount,
+  signal,
+  timeoutMs = 30_000,
+}) {
+  const form = new FormData();
+  form.append("reference_skeleton_json", JSON.stringify(referenceSkeleton));
+  form.append("live_skeleton_json", JSON.stringify(liveSkeleton));
+  if (peopleCount != null) form.append("people_count", String(peopleCount));
+
+  return await postFormData(API_CONFIG.validateSkeletonEndpoint, form, {
+    signal,
+    timeoutMs,
   });
 }

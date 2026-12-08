@@ -3,14 +3,8 @@
  * Token layer is independent from legacy v8 view selectors.
  */
 :root {
-  --px-font-body: var(--font-body, "Be Vietnam Pro", Arial, sans-serif);
-  --px-font-display: var(
-    --font-heading,
-    "Bricolage Grotesque",
-    "Be Vietnam Pro",
-    Arial,
-    sans-serif
-  );
+  --px-font-body: "Be Vietnam Pro", Arial, sans-serif;
+  --px-font-display: "Be Vietnam Pro", Arial, sans-serif;
   --px-ink: var(--text-main, #342129);
   --px-subtle: var(--text-soft, #89787e);
   --px-page: var(--page, #fbf7f4);
@@ -34,7 +28,7 @@
   --px-nav-h: 72px;
   --px-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-/* Typography follows the selected v6 font preset; ornamental display remains Latin-only. */
+/* Typography is locked to Be Vietnam Pro across the application. */
 html,
 body,
 button,
@@ -53,10 +47,8 @@ h6,
 .px-card-title {
   font-family: var(--px-font-display) !important;
 }
-/* The Latin-only PoseXimi wordmark may use decorative v6 fonts. */
 .px-brand strong {
   font-family: var(--font-brand, var(--px-font-display)) !important;
-  font-variation-settings: var(--font-display-variation, normal);
 }
 body {
   background: var(--px-page);

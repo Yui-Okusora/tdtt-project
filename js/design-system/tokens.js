@@ -1,8 +1,8 @@
 /** Semantic design tokens shared by UI components, independent of color palettes. */
 export const DESIGN_TOKENS = Object.freeze({
   typography: Object.freeze({
-    body: "Be Vietnam Pro",
-    display: "Bricolage Grotesque",
+    body: '"Be Vietnam Pro", Arial, sans-serif',
+    display: '"Be Vietnam Pro", Arial, sans-serif',
   }),
   iconSize: 22,
   iconStroke: 2,

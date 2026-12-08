@@ -9,9 +9,9 @@ const cameraButton = (action, icon, label, extra = "") =>
   `<button type="button" class="px-camera-control" data-action="${action}" aria-label="${safe(label)}" title="${safe(label)}" ${extra}>${iconMarkup(icon)}<span>${safe(label)}</span></button>`;
 
 function renderCornerPoseReference(pose) {
-  const refImg = state.aiPreviewByPose?.[pose.id] || pose.previewUrl;
+  const refImg = state.aiPreviewByPose?.[pose.id] || state.previewImage || pose.previewUrl;
   if (refImg) {
-    return `<img class="pose-illustration px-pose-real-img" src="${safe(refImg)}" alt="${safe(pose.title)}" />`;
+    return `<img class="pose-illustration px-pose-real-img" src="${safe(refImg)}" alt="Ảnh preview tư thế đang chọn" />`;
   }
   return poseSVG(state.people, pose.variant ?? 0, state.background, state.style);
 }
@@ -29,11 +29,12 @@ export function CameraScreen() {
    ${
      photo ? `<img class="px-camera-photo" src="${photo}" alt="Ảnh vừa chụp"/>`
      : live ?
-       `<video id="liveVideo" autoplay muted playsinline aria-label="Hình ảnh trực tiếp từ camera"></video>`
+       `<video id="liveVideo" autoplay muted playsinline aria-label="Hình ảnh trực tiếp từ camera"></video>
+       <canvas id="poseSkeletonCanvas" class="px-skeleton-canvas" aria-hidden="true"></canvas>`
      : `<div class="px-camera-empty">${iconMarkup("camera")}<strong>${camera.requesting ? "Đang khởi động camera…" : "Sẵn sàng ghi lại khoảnh khắc"}</strong><p>${camera.requesting ? "Hãy cấp quyền truy cập nếu trình duyệt yêu cầu." : "Đặt điện thoại ổn định, mở camera để bắt đầu."}</p></div>`
    }
    ${camera.grid && !photo ? `<div class="px-grid-overlay" aria-hidden="true"></div>` : ""}
-   <!-- Compact pose reference (inspired by v6): no skeleton is drawn over the people. -->
+   ${live && !photo && camera.realtimeCheckEnabled ? `<div id="skeletonStatusBadge" class="px-camera-skeleton-status" role="status" aria-live="polite">${camera.skeletonLoading ? `<span class="px-ai-pulse-dot" aria-hidden="true"></span><span>Đang trích xuất khung xương mẫu…</span>` : "Đang theo dõi khung xương…"}</div>` : ""}
    ${
      camera.showPoseOverlay && !photo ?
        `<aside class="px-pose-note" style="opacity:${camera.overlayOpacity}" aria-label="Ảnh mẫu tư thế đang chọn">
@@ -54,6 +55,7 @@ export function CameraScreen() {
         <div class="px-timer-wrap"><span>Hẹn giờ</span>${CAMERA_TIMERS.map((t) => `<button type="button" class="px-timer-pill ${camera.timer === t ? "is-active" : ""}" data-action="set-timer" data-timer="${t}" aria-pressed="${camera.timer === t}">${t ? t + "s" : "Tắt"}</button>`).join("")}</div>
         <button type="button" class="px-tool-pill ${camera.grid ? "is-active" : ""}" data-action="toggle-grid" aria-pressed="${camera.grid}">Lưới ${camera.grid ? "Bật" : "Tắt"}</button>
         <button type="button" class="px-tool-pill ${camera.showPoseOverlay ? "is-active" : ""}" data-action="toggle-pose-overlay" aria-pressed="${camera.showPoseOverlay}">${camera.showPoseOverlay ? "Ẩn pose" : "Hiện pose"}</button>
+        <button type="button" class="px-tool-pill ${camera.realtimeCheckEnabled ? "is-active" : ""}" data-action="toggle-realtime-pose" aria-pressed="${camera.realtimeCheckEnabled}">Skeleton ${camera.realtimeCheckEnabled ? "Bật" : "Tắt"}</button>
       </div>`
        : ""
      }

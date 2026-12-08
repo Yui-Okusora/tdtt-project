@@ -28,6 +28,8 @@ WANTED = {
     '_run_benchmarked_stage', 'get_benchmarks_endpoint',
     'validate_upload_endpoint', 'evaluate_capture_similarity',
     'SimilarityBreakdown', 'CaptureSimilarityResponse', 'ImageValidationResponse',
+    'PoseSkeletonResponse', 'SkeletonValidateResponse',
+    'evaluate_skeleton_alignment',
     '_raise_with_detail', 'preload_llama_model', 'ensure_model_ready',
 }
 NODES = []
@@ -35,6 +37,16 @@ for item in TREE.body:
     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and item.name in WANTED:
         item.decorator_list = []
         NODES.append(item)
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.ai.yolo_pose_service import (
+    BONE_GROUPS,
+    compute_pose_angles,
+    map_group_status_to_bones,
+    summarize_skeleton_comparison,
+    visible_bone_groups,
+)
+
 context = {
     'asyncio': asyncio, 'base64': base64, 'io': io, 'json': json, 're': re, 'uuid': uuid,
     'Image': Image,
@@ -42,6 +54,10 @@ context = {
     'HTTPException': HTTPException, 'File': lambda x: None, 'Form': lambda x: None,
     'BaseModel': BaseModel, 'Any': __import__('typing').Any,
     'Vector': lambda v: v,
+    'BONE_GROUPS': BONE_GROUPS,
+    'map_group_status_to_bones': map_group_status_to_bones,
+    'summarize_skeleton_comparison': summarize_skeleton_comparison,
+    'visible_bone_groups': visible_bone_groups,
     'DB_SUPPORTS': {'lying', 'seated', 'leaning', 'airborne', 'ground'},
     'SUPPORT_ALIASES': {'sofa': 'seated', 'couch': 'seated', 'chair': 'seated'},
     'AI_BENCHMARKS_DDL': 'CREATE TABLE IF NOT EXISTS ai_benchmarks (...);',
@@ -68,10 +84,15 @@ context = {
         similarity_person_min_prob=0.65,
         vlm_model='qwen-3.5-9b-vision',
         router_admin_token='router-secret',
+        yolo_pose_model='yolo11n-pose.pt',
+        yolo_pose_device='cpu',
+        skeleton_validate_model='d1-omni-2b',
+        skeleton_choice_min_prob=0.55,
     ),
 }
 exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)] + NODES, type_ignores=[])), str(SOURCE), 'exec'), context)
 context['CaptureSimilarityResponse'].model_rebuild(_types_namespace=context)
+context['SkeletonValidateResponse'].model_rebuild(_types_namespace=context)
 REAL_RAISE_WITH_DETAIL = context['_raise_with_detail']
 REAL_ENSURE_MODEL_READY = context['ensure_model_ready']
 
@@ -531,6 +552,56 @@ def test_benchmark_cli_helpers():
     print('PASS benchmark CLI helpers: timing extraction, synthetic JPEG, and table formatting')
 
 
+async def test_yolo_skeleton_and_system1_validate():
+    def make_person():
+        kps = [
+            [0.50, 0.15, 0.95], [0.48, 0.13, 0.95], [0.52, 0.13, 0.95], [0.46, 0.15, 0.90], [0.54, 0.15, 0.90],
+            [0.42, 0.28, 0.95], [0.58, 0.28, 0.95], [0.36, 0.42, 0.95], [0.64, 0.42, 0.95], [0.32, 0.56, 0.95], [0.68, 0.56, 0.95],
+            [0.44, 0.55, 0.95], [0.56, 0.55, 0.95], [0.43, 0.75, 0.95], [0.57, 0.75, 0.95], [0.42, 0.92, 0.95], [0.58, 0.92, 0.95],
+        ]
+        return {'confidence': 0.95, 'center_x': 0.5, 'keypoints': kps, 'angles': compute_pose_angles(kps)}
+
+    ref_skel = {'person_count': 1, 'persons': [make_person()]}
+    live_skel = {'person_count': 1, 'persons': [make_person()]}
+    ref_b64, live_b64, summary = summarize_skeleton_comparison(ref_skel, live_skel)
+    assert len(ref_b64) > 100 and len(live_b64) > 100
+    assert 'Person 1 angles:' in summary
+
+    class FakeClient:
+        async def post(self, url, json=None, timeout=None):
+            assert url == 'http://mock-router/v1/systemone'
+            return httpx.Response(200, json={
+                'answers': {
+                    'head_torso_ok': {'choice': 'yes', 'probabilities': {'yes': 0.91, 'no': 0.09}},
+                    'left_arm_ok': {'choice': 'yes', 'probabilities': {'yes': 0.85, 'no': 0.15}},
+                    'right_arm_ok': {'choice': 'no', 'probabilities': {'yes': 0.20, 'no': 0.80}},
+                    'left_leg_ok': {'choice': 'yes', 'probabilities': {'yes': 0.88, 'no': 0.12}},
+                    'right_leg_ok': {'choice': 'yes', 'probabilities': {'yes': 0.80, 'no': 0.20}},
+                }
+            })
+
+    async def fake_ready(_client, _model):
+        return 0.0
+
+    context['get_http_client'] = lambda: FakeClient()
+    context['ensure_model_ready'] = fake_ready
+    try:
+        res = await context['evaluate_skeleton_alignment'](ref_skel, live_skel, expected_people=1)
+        assert res.person_detected is True
+        assert res.group_status['left_arm'] is True
+        assert res.group_status['right_arm'] is False
+        assert res.bone_status['5-7'] is True
+        assert res.bone_status['6-8'] is False
+        assert res.all_correct is False
+
+        empty_res = await context['evaluate_skeleton_alignment'](ref_skel, {'person_count': 0, 'persons': []}, expected_people=1)
+        assert empty_res.person_detected is False
+        assert empty_res.all_correct is False
+    finally:
+        context['ensure_model_ready'] = REAL_ENSURE_MODEL_READY
+    print('PASS YOLO skeleton geometry + System-1 per-bone validation')
+
+
 if __name__ == '__main__':
     asyncio.run(test_validation())
     asyncio.run(test_similarity_retry_and_model_readiness())
@@ -541,3 +612,4 @@ if __name__ == '__main__':
     asyncio.run(test_retrieve_ranked_poses_keeps_full_top_k_when_below_threshold())
     asyncio.run(test_benchmark_recording_and_query())
     test_benchmark_cli_helpers()
+    asyncio.run(test_yolo_skeleton_and_system1_validate())

@@ -20,6 +20,30 @@
   position: relative;
 }
 
+.px-pose-generating-slot,
+.px-pose-error-slot {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+
+.px-pose-error-slot {
+  padding: 16px;
+  text-align: center;
+  color: var(--px-subtle, #89787e);
+  gap: 8px;
+  align-content: center;
+  font-size: 12px;
+}
+
+.px-pose-error-slot .px-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--px-brand, #8c2044);
+}
+
 .px-pose-match-badge {
   position: absolute;
   top: 10px;
@@ -619,4 +643,57 @@
   100% {
     stroke-dashoffset: 5;
   }
+}
+
+/* Realtime Camera Skeleton Overlay & Validation Status */
+.px-skeleton-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.px-camera-skeleton-status {
+  position: absolute;
+  top: calc(74px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(24, 16, 22, 0.72);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.px-camera-skeleton-status.is-all-ok {
+  background: rgba(22, 106, 69, 0.85);
+}
+
+.px-camera-skeleton-status.is-adjust {
+  background: rgba(154, 40, 80, 0.84);
+}
+
+.px-skeleton-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.px-skeleton-dot.is-green {
+  background: #22c55e;
+}
+
+.px-skeleton-dot.is-red {
+  background: #ef4444;
 }

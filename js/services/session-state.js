@@ -145,6 +145,7 @@ function serializeLightState(owner, state) {
     suggestions: Array.isArray(state.suggestions) ? state.suggestions : [],
     aiAnalysis: state.aiAnalysis || null,
     aiValidation: state.aiValidation || { background: null, group: null },
+    aiPreviewStatusByPose: state.aiPreviewStatusByPose || {},
     photoTitle: state.photoTitle || "",
     resultTab: state.resultTab === "sample" ? "sample" : "mine",
     libraryFilter: state.libraryFilter || "all",
@@ -173,6 +174,9 @@ export function saveSessionState(owner, state, { syncMedia = true } = {}) {
       aiCandidates: Array.isArray(state.aiCandidates) ? state.aiCandidates : [],
       aiPreviewByPose: state.aiPreviewByPose && typeof state.aiPreviewByPose === "object"
         ? state.aiPreviewByPose
+        : {},
+      poseSkeletonByPose: state.poseSkeletonByPose && typeof state.poseSkeletonByPose === "object"
+        ? state.poseSkeletonByPose
         : {},
     });
   }

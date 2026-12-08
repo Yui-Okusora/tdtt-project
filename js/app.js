@@ -22,7 +22,6 @@ import {
   showModal,
   closeModal,
   dateDisplay,
-  loadingModal,
 } from "./ui.js";
 import { ensureLoadingVideosPlay } from "./components/LoadingIndicators.js";
 import { renderHome } from "./views/home.js";
@@ -51,6 +50,11 @@ import {
   validateSingleImage,
 } from "./services/ai.js";
 import {
+  startRealtimePoseCheck,
+  stopRealtimePoseCheck,
+  ensureReferenceSkeleton,
+} from "./services/pose-realtime.js";
+import {
   loginAccount,
   registerAccount,
   currentAccount,
@@ -77,10 +81,9 @@ import {
   parseUrlHash,
   clearUrlHash,
 } from "./services/session-state.js";
-import { initAppearance, setAppearance } from "./services/appearance.js";
-import { renderAppearancePicker } from "./views/appearance-picker.js";
-import { auditFonts } from "./services/font-safety.js";
+import { initAppearance } from "./services/appearance.js";
 import { MainLayout } from "./components/MainLayout.js";
+import { renderPoseCardInner } from "./components/PoseCarousel.js";
 import { PoseDetailModal } from "./components/PoseDetailModal.js";
 import { createSignupValidation } from "./services/signup-validation.js";
 
@@ -115,13 +118,39 @@ function render() {
   decorateIcons(main);
   ensureLoadingVideosPlay(main);
   if (state.page === "capture") attachLiveCamera();
+  else stopRealtimePoseCheck();
   if (state.page === "poses") initPoseCarousel();
+}
+function syncRealtimePoseCheck() {
+  const pose = currentPose();
+  const refImg = pose
+    ? state.aiPreviewByPose?.[pose.id] || state.previewImage || pose.previewUrl
+    : null;
+  if (
+    state.page === "capture" &&
+    state.camera.stream &&
+    !state.capturedPhoto &&
+    state.camera.realtimeCheckEnabled &&
+    pose &&
+    refImg
+  ) {
+    startRealtimePoseCheck({
+      poseId: pose.id,
+      previewImage: refImg,
+      peopleCount: state.people,
+    });
+  } else {
+    stopRealtimePoseCheck();
+  }
 }
 function attachLiveCamera() {
   const video = $("#liveVideo");
   if (video && state.camera.stream) {
     video.srcObject = state.camera.stream;
     video.play().catch(() => toast("Không phát được video camera."));
+    syncRealtimePoseCheck();
+  } else {
+    stopRealtimePoseCheck();
   }
 }
 /** v12: desktop shows two pages of three poses; mobile swipes six individual cards. */
@@ -215,6 +244,7 @@ function navigate(page, { pushHistory = true } = {}) {
   }
   if (state.page === "capture" && page !== "capture") {
     cancelUXCountdown();
+    stopRealtimePoseCheck();
     stopCamera();
   }
   state.page = page;
@@ -331,6 +361,12 @@ async function enterStudio(user, { restore = false } = {}) {
       if (saved.aiPreviewByPose && typeof saved.aiPreviewByPose === "object") {
         state.aiPreviewByPose = saved.aiPreviewByPose;
       }
+      if (saved.aiPreviewStatusByPose && typeof saved.aiPreviewStatusByPose === "object") {
+        state.aiPreviewStatusByPose = saved.aiPreviewStatusByPose;
+      }
+      if (saved.poseSkeletonByPose && typeof saved.poseSkeletonByPose === "object") {
+        state.poseSkeletonByPose = saved.poseSkeletonByPose;
+      }
       if ("poseId" in saved) state.poseId = saved.poseId || null;
       if (typeof saved.poseIndex === "number") state.poseIndex = saved.poseIndex;
       if (typeof saved.poseLoadMoreClicks === "number") {
@@ -388,7 +424,9 @@ async function enterStudio(user, { restore = false } = {}) {
 async function logout() {
   suggestionsController?.abort();
   suggestionsController = null;
+  previewQueuePromise = null;
   state.analyzing = false;
+  stopRealtimePoseCheck();
   stopCamera();
   stopInputCamera();
   const prevOwner = albumOwner();
@@ -478,6 +516,11 @@ function invalidateInputValidation(kind) {
   state.isUploading[kind] = false;
 }
 function resetRecommendations({ clearValidation = false } = {}) {
+  suggestionsController?.abort();
+  suggestionsController = null;
+  previewQueuePromise = null;
+  state.analyzing = false;
+  stopRealtimePoseCheck();
   state.poseIndex = 0;
   state.poseLoadMoreClicks = 0;
   state.recommendationsReady = false;
@@ -490,6 +533,9 @@ function resetRecommendations({ clearValidation = false } = {}) {
   state.aiAnalysis = null;
   state.aiCandidates = [];
   state.aiPreviewByPose = {};
+  state.aiPreviewStatusByPose = {};
+  state.aiPreviewErrorByPose = {};
+  state.poseSkeletonByPose = {};
   state.previewImage = null;
   state.similarityResult = null;
   state.similarityLoading = false;
@@ -575,6 +621,7 @@ async function processFile(file) {
       state.retakeTitle = "";
       state.similarityResult = null;
       state.similarityError = null;
+      stopRealtimePoseCheck();
       stopCamera();
       persistSession({ syncMedia: true });
       runCaptureSimilarity();
@@ -656,13 +703,7 @@ const STAGE1_THINKING_MESSAGES = [
   "Đang đọc bố cục & ánh sáng ảnh nền…",
   "Đang nhận diện số người & trang phục…",
   "Đang tìm kiếm pose tương thích trong kho mẫu…",
-  "Đang xếp hạng các tư thế phù hợp nhất…",
-];
-const STAGE2_THINKING_MESSAGES = [
-  "Đang đối chiếu tư thế mẫu với khung cảnh…",
-  "Đang giữ nguyên khuôn mặt & trang phục chủ thể…",
-  "Đang hòa trộn ánh sáng & đổ bóng tự nhiên…",
-  "Đang hoàn thiện ảnh ghép độ nét cao…",
+  "Đang ghép ảnh xem trước đầu tiên cho bạn…",
 ];
 const thinkingTimers = new Map();
 
@@ -695,10 +736,131 @@ function startThinkingTextCycle(key, selector, messages) {
 }
 
 let suggestionsController = null;
+let previewQueuePromise = null;
+
+function visiblePoseLimit() {
+  const clicks = Math.min(
+    MAX_POSE_LOAD_MORE_CLICKS,
+    Math.max(0, Number(state.poseLoadMoreClicks) || 0),
+  );
+  return Math.min(
+    state.aiCandidates.length,
+    INITIAL_VISIBLE_POSES + clicks * LOAD_MORE_POSE_STEP,
+  );
+}
+
+function updatePoseCardInPlace(poseId, index) {
+  if (state.page !== "poses") return;
+  const escapedId =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(poseId)
+      : String(poseId).replace(/"/g, '\\"');
+  const card = document.querySelector(`.px-carousel-card[data-pose-id="${escapedId}"]`);
+  const pose = state.aiCandidates[index];
+  if (!card || !pose) return;
+  card.innerHTML = renderPoseCardInner(pose, index);
+  decorateIcons(card);
+}
+
+function ensureSequentialPreviewQueue(ctrl) {
+  if (previewQueuePromise) return previewQueuePromise;
+  let currentPromise;
+  currentPromise = (async () => {
+    try {
+      while (suggestionsController === ctrl && !ctrl.signal.aborted) {
+        const limit = visiblePoseLimit();
+        let nextIdx = -1;
+        for (let i = 0; i < limit; i++) {
+          const cand = state.aiCandidates[i];
+          if (!cand) continue;
+          const status = state.aiPreviewStatusByPose[cand.id];
+          if (!state.aiPreviewByPose[cand.id] && status !== "error") {
+            nextIdx = i;
+            break;
+          }
+        }
+        if (nextIdx === -1) break;
+
+        const cand = state.aiCandidates[nextIdx];
+        state.aiPreviewStatusByPose[cand.id] = "loading";
+        if (!state.analyzing && state.page === "poses") {
+          updatePoseCardInPlace(cand.id, nextIdx);
+        } else if (state.analyzing) {
+          const thinkingEl = document.querySelector("#poseThinkingText");
+          if (thinkingEl) {
+            thinkingEl.textContent = `Đang ghép ảnh xem trước ${nextIdx + 1}/${limit}…`;
+          }
+        }
+
+        try {
+          const previewRes = await previewPose({
+            poseId: cand.id,
+            selectedPoseFilename: cand.filename || cand.id,
+            people: state.people,
+            style: state.style,
+            backgroundImage: state.backgroundPhoto,
+            peopleImage: state.groupPhoto,
+            analysis: state.aiAnalysis,
+            signal: ctrl.signal,
+          });
+          if (suggestionsController !== ctrl || ctrl.signal.aborted) return;
+
+          state.aiPreviewByPose = {
+            ...state.aiPreviewByPose,
+            [cand.id]: previewRes.imageUrl,
+          };
+          state.aiPreviewStatusByPose[cand.id] = "done";
+          delete state.aiPreviewErrorByPose[cand.id];
+
+          if (state.analyzing) {
+            stopThinkingTextCycle("stage1");
+            state.analyzing = false;
+            persistSession({ syncMedia: true });
+            if (state.page === "poses") render();
+          } else {
+            persistSession({ syncMedia: true });
+            if (state.page === "poses") updatePoseCardInPlace(cand.id, nextIdx);
+          }
+        } catch (error) {
+          if (
+            suggestionsController !== ctrl ||
+            error.name === "AbortError" ||
+            ctrl.signal.aborted
+          ) {
+            return;
+          }
+          console.warn(`Stage 2 sequential preview failed for ${cand.id}:`, error);
+          state.aiPreviewStatusByPose[cand.id] = "error";
+          state.aiPreviewErrorByPose[cand.id] =
+            error.message || "Không tạo được ảnh xem trước.";
+          if (!state.analyzing && state.page === "poses") {
+            updatePoseCardInPlace(cand.id, nextIdx);
+          }
+        }
+      }
+
+      if (suggestionsController === ctrl && !ctrl.signal.aborted && state.analyzing) {
+        stopThinkingTextCycle("stage1");
+        state.analyzing = false;
+        persistSession({ syncMedia: true });
+        if (state.page === "poses") render();
+        toast("Không tạo được ảnh preview nào. Vui lòng thử lại.");
+      }
+    } finally {
+      if (previewQueuePromise === currentPromise) {
+        previewQueuePromise = null;
+      }
+    }
+  })();
+  previewQueuePromise = currentPromise;
+  return currentPromise;
+}
+
 function cancelSuggestions() {
   stopThinkingTextCycle("stage1");
   suggestionsController?.abort();
   suggestionsController = null;
+  previewQueuePromise = null;
   state.analyzing = false;
   state.recommendationsReady = false;
   state.wizardStep = 3;
@@ -720,12 +882,19 @@ async function requestSuggestions() {
     return;
   }
   suggestionsController?.abort();
+  previewQueuePromise = null;
   const ctrl = new AbortController();
   suggestionsController = ctrl;
   state.analyzing = true;
   state.poseIndex = 0;
   state.poseLoadMoreClicks = 0;
   state.aiValidationError = null;
+  state.aiCandidates = [];
+  state.aiPreviewByPose = {};
+  state.aiPreviewStatusByPose = {};
+  state.aiPreviewErrorByPose = {};
+  state.poseSkeletonByPose = {};
+  state.previewImage = null;
   state.recommendationsReady = true;
   navigate("poses");
   startThinkingTextCycle("stage1", "#poseThinkingText", STAGE1_THINKING_MESSAGES);
@@ -737,7 +906,7 @@ async function requestSuggestions() {
       people: state.people,
       style: state.style,
       topK: 12,
-      includePoseImages: true,
+      includePoseImages: false,
       signal: ctrl.signal,
     });
     if (suggestionsController !== ctrl || ctrl.signal.aborted) return;
@@ -751,115 +920,53 @@ async function requestSuggestions() {
       filename: cand.filename,
       title: formatCandidateTitle(cand, idx),
       description: formatCandidateDescription(cand, res.analysis),
-      previewUrl: cand.preview_b64
-        ? `data:image/jpeg;base64,${cand.preview_b64}`
-        : null,
+      previewUrl: null,
       relevanceScore: cand.relevance_score,
       metadata: cand.metadata || {},
       variant: idx % 6,
     }));
     state.suggestions = state.aiCandidates.map((c) => c.id);
-    if (state.aiCandidates.length) {
-      toast(`AI đã tìm thấy ${state.aiCandidates.length} mẫu pose phù hợp nhất!`);
+    for (const cand of state.aiCandidates) {
+      state.aiPreviewStatusByPose[cand.id] = "pending";
     }
+
+    if (!state.aiCandidates.length) {
+      stopThinkingTextCycle("stage1");
+      state.analyzing = false;
+      persistSession({ syncMedia: true });
+      render();
+      toast("Không tìm thấy pose phù hợp từ AI, đang dùng bộ mẫu cục bộ.");
+      return;
+    }
+
+    persistSession({ syncMedia: false });
+    await ensureSequentialPreviewQueue(ctrl);
   } catch (error) {
     if (suggestionsController !== ctrl || error.name === "AbortError" || ctrl.signal.aborted) {
       return;
     }
     console.warn("Stage 1 AI pose candidates unavailable, using local presets:", error);
+    stopThinkingTextCycle("stage1");
+    suggestionsController = null;
+    state.analyzing = false;
     state.aiCandidates = [];
     state.suggestions = [];
+    persistSession({ syncMedia: true });
+    render();
     toast("AI backend chưa sẵn sàng, đang hiển thị bộ pose mẫu cục bộ.");
-  } finally {
-    if (suggestionsController === ctrl) {
-      stopThinkingTextCycle("stage1");
-      suggestionsController = null;
-      state.analyzing = false;
-      persistSession({ syncMedia: true });
-      render();
-    }
   }
 }
 
-// 5) Offline-first pose detail + Stage 2 AI Composite Preview
+// 5) Offline-first pose detail
 function showLocalPoseExample(id) {
   const detail = PoseDetailModal(id);
   if (detail) showModal(detail, "v9-pose-modal");
 }
 
-/** Stage 2: Request AI composite preview for the selected pose and display modal. */
-async function showPosePreview(id, { forceRegenerate = false } = {}) {
-  const pose = poseList().find((p) => p.id === id);
-  if (!pose) return;
-
-  const existingPreview = !forceRegenerate && state.aiPreviewByPose?.[id];
-  if (existingPreview) {
-    state.previewImage = existingPreview;
-    showModal(
-      `<h2>Xem trước với ảnh của bạn</h2><img class="ai-preview-image" src="${safe(existingPreview)}" alt="Ảnh xem trước cho tư thế ${safe(pose.title)}"><div class="modal-actionbar"><button class="btn btn-outline" data-action="modal-close">Đóng</button><button class="btn btn-outline" data-action="retry-preview" data-id="${safe(id)}">Tạo lại</button><button class="btn btn-primary" data-action="select-pose" data-id="${safe(id)}">Chọn pose & chụp</button></div>`,
-      "pose-detail-modal",
-    );
-    return;
-  }
-
-  const ctrl = new AbortController();
-  state.pendingPreview = ctrl;
-  loadingModal(
-    "AI đang ghép ảnh với tư thế",
-    `Đang thử ${pose.title} với ảnh toàn thân của bạn…`,
-  );
-  startThinkingTextCycle("stage2", "#aiLoadingMessage", [
-    `Đang thử ${pose.title} với ảnh toàn thân của bạn…`,
-    ...STAGE2_THINKING_MESSAGES,
-  ]);
-  try {
-    const previewRes = await previewPose({
-      poseId: id,
-      selectedPoseFilename: pose.filename || pose.id,
-      people: state.people,
-      style: state.style,
-      backgroundImage: state.backgroundPhoto,
-      peopleImage: state.groupPhoto,
-      analysis: state.aiAnalysis,
-      signal: ctrl.signal,
-    });
-    if (state.pendingPreview !== ctrl) return;
-    const photo = previewRes.imageUrl;
-    state.aiPreviewByPose = { ...state.aiPreviewByPose, [id]: photo };
-    state.previewImage = photo;
-    persistSession({ syncMedia: true });
-    const promptDetails = previewRes.fabricatedPrompt
-      ? `<details class="px-prompt-details"><summary>Xem prompt AI đã tổng hợp</summary><p>${safe(previewRes.fabricatedPrompt)}</p></details>`
-      : "";
-    showModal(
-      `<h2>Xem trước với ảnh của bạn</h2><img class="ai-preview-image" src="${safe(photo)}" alt="Ảnh xem trước cho tư thế ${safe(pose.title)}">${promptDetails}<div class="modal-actionbar"><button class="btn btn-outline" data-action="modal-close">Đóng</button><button class="btn btn-outline" data-action="retry-preview" data-id="${safe(id)}">Tạo lại</button><button class="btn btn-primary" data-action="select-pose" data-id="${safe(id)}">Chọn pose & chụp</button></div>`,
-      "pose-detail-modal",
-    );
-  } catch (error) {
-    if (state.pendingPreview !== ctrl) return;
-    if (error.name === "AbortError") {
-      closeModal();
-      return;
-    }
-    console.warn("Pose preview is unavailable:", error);
-    showModal(
-      `<h2>Chưa thể xem trước ảnh</h2><p>${safe(error.message || "Chức năng xem trước tạm thời chưa khả dụng. Bạn vẫn có thể chọn tư thế và tiếp tục chụp.")}</p><div class="modal-actionbar"><button class="btn btn-outline" data-action="modal-close">Đóng</button><button class="btn btn-outline" data-action="retry-preview" data-id="${safe(id)}">Thử lại</button><button class="btn btn-primary" data-action="select-pose" data-id="${safe(id)}">Chọn pose & chụp</button></div>`,
-    );
-  } finally {
-    stopThinkingTextCycle("stage2");
-    if (state.pendingPreview === ctrl) state.pendingPreview = null;
-  }
-}
-function cancelPreview() {
-  stopThinkingTextCycle("stage2");
-  state.pendingPreview?.abort();
-  state.pendingPreview = null;
-  closeModal();
-}
 function selectPose(id) {
   const pose = poseList().find((p) => p.id === id);
   if (!pose) return;
-  cancelPreview();
+  closeModal();
   state.poseId = id;
   state.previewImage = state.aiPreviewByPose?.[id] || pose.previewUrl || null;
   state.capturedPhoto = null;
@@ -870,6 +977,9 @@ function selectPose(id) {
   state.retakeNotes = [];
   state.retakeTitle = "";
   persistSession({ syncMedia: true });
+  if (state.camera.realtimeCheckEnabled && state.previewImage) {
+    void ensureReferenceSkeleton(id, state.previewImage, state.people).catch(() => {});
+  }
   navigate("capture");
 }
 
@@ -942,6 +1052,7 @@ async function cameraFlip() {
 async function shutter() {
   if (!state.camera.stream || state.camera.capturing) return;
   cancelUXCountdown();
+  stopRealtimePoseCheck();
   state.camera.capturing = true;
   const screen = $("#pxCameraScreen");
   screen?.classList.add("is-taking-photo");
@@ -1110,7 +1221,7 @@ function confirmDelete(id) {
   );
 }
 function modalClose() {
-  cancelPreview();
+  closeModal();
   stopInputCamera();
 }
 
@@ -1160,6 +1271,30 @@ main.addEventListener("click", async (event) => {
         state.poseIndex = prevVisible;
         persistSession({ syncMedia: false });
         render();
+        if (
+          state.aiCandidates.length > 0 &&
+          state.backgroundPhoto &&
+          state.groupPhoto
+        ) {
+          if (!suggestionsController || suggestionsController.signal.aborted) {
+            suggestionsController = new AbortController();
+          }
+          void ensureSequentialPreviewQueue(suggestionsController);
+        }
+      }
+      break;
+    }
+    case "retry-card-preview": {
+      const id = button.dataset.id;
+      const idx = state.aiCandidates.findIndex((c) => c.id === id);
+      if (idx !== -1 && state.backgroundPhoto && state.groupPhoto) {
+        state.aiPreviewStatusByPose[id] = "pending";
+        delete state.aiPreviewErrorByPose[id];
+        updatePoseCardInPlace(id, idx);
+        if (!suggestionsController || suggestionsController.signal.aborted) {
+          suggestionsController = new AbortController();
+        }
+        void ensureSequentialPreviewQueue(suggestionsController);
       }
       break;
     }
@@ -1216,9 +1351,6 @@ main.addEventListener("click", async (event) => {
     case "open-pose-example":
       showLocalPoseExample(button.dataset.id);
       break;
-    case "preview-pose":
-      await showPosePreview(button.dataset.id);
-      break;
     case "select-pose":
       selectPose(button.dataset.id);
       break;
@@ -1244,11 +1376,19 @@ main.addEventListener("click", async (event) => {
       countdownShutter();
       break;
     case "stop-camera":
+      stopRealtimePoseCheck();
       stopCamera();
       render();
       break;
     case "toggle-pose-overlay":
       state.camera.showPoseOverlay = !state.camera.showPoseOverlay;
+      render();
+      break;
+    case "toggle-realtime-pose":
+      state.camera.realtimeCheckEnabled = !state.camera.realtimeCheckEnabled;
+      if (!state.camera.realtimeCheckEnabled) {
+        stopRealtimePoseCheck();
+      }
       render();
       break;
     case "set-result-tab":
@@ -1372,15 +1512,6 @@ $("#modalRoot").addEventListener("click", async (event) => {
       finally { button.disabled = false; }
       break;
     }
-    case "cancel-preview":
-      cancelPreview();
-      break;
-    case "preview-pose":
-      await showPosePreview(button.dataset.id);
-      break;
-    case "retry-preview":
-      await showPosePreview(button.dataset.id, { forceRegenerate: true });
-      break;
     case "take-input-photo":
       takeInputPhoto();
       break;
@@ -1438,45 +1569,6 @@ $("#registerBtn").addEventListener("click", () => showAuthView("signup"));
 $("#backToLoginBtn").addEventListener("click", () => showAuthView("login"));
 $("#resetPasswordBtn").addEventListener("click", forgotPasswordModal);
 
-function refreshAppearancePanel() {
-  const panel = $("#appearancePanel");
-  if (!panel) return;
-  const scroller =
-    panel.closest(".px-appearance-scroll") || panel.closest(".appearance-modal");
-  const scroll = scroller?.scrollTop || 0;
-  panel.innerHTML = renderAppearancePicker();
-  const nextScroller =
-    panel.closest(".px-appearance-scroll") || panel.closest(".appearance-modal");
-  if (nextScroller) nextScroller.scrollTop = scroll;
-}
-$("#appearanceBtn").addEventListener("click", () => {
-  showModal(
-    `<div class="px-appearance-scroll"><div class="px-v11-appearance-title"><span class="px-eyebrow">POSEXIMI STUDIO</span><h2>Chọn màu cho studio</h2></div>
- <p class="muted">Chọn bảng màu và thử kiểu chữ yêu thích. Màu sắc sẽ áp dụng đồng bộ, không thay đổi bố cục.</p>
- <div id="appearancePanel">${renderAppearancePicker()}</div></div>
- <div class="modal-actionbar"><button class="btn btn-outline" type="button" data-action="modal-close">Đóng</button></div>`,
-    "appearance-modal",
-  );
-});
-$("#modalRoot").addEventListener("click", (event) => {
-  const choice = event.target.closest(
-    "[data-palette-choice],[data-font-choice]",
-  );
-  if (!choice || choice.disabled) return;
-  if (choice.dataset.paletteChoice) {
-    setAppearance({ palette: choice.dataset.paletteChoice });
-    refreshAppearancePanel();
-  }
-  if (choice.dataset.fontChoice) {
-    setAppearance({ font: choice.dataset.fontChoice });
-    refreshAppearancePanel();
-  }
-});
-window.addEventListener("poseximi-font-audit", () => {
-  const panel = $("#appearancePanel");
-  if (!panel) return;
-  refreshAppearancePanel();
-});
 $("#logoutBtn").addEventListener("click", logout);
 $("#brandLink").addEventListener("click", (event) => {
   event.preventDefault();
@@ -1523,12 +1615,12 @@ window.addEventListener("hashchange", () => {
   }
 });
 window.addEventListener("beforeunload", () => {
+  stopRealtimePoseCheck();
   stopCamera();
   stopInputCamera();
 });
 initAppearance();
 signupValidator.update();
-auditFonts().catch((error) => console.warn("Font audit:", error));
 try {
   const guest = JSON.parse(
     sessionStorage.getItem("poseximi-v31-guest") || "null",
