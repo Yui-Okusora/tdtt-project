@@ -335,49 +335,48 @@
 .px-visual-style-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 16px;
+  gap: 14px;
 }
 .px-visual-style {
-  border: 2px solid transparent;
+  border: 1.5px solid var(--px-hairline);
   background: var(--px-page);
-  border-radius: 22px;
+  border-radius: 18px;
   overflow: hidden;
   padding: 0;
   text-align: left;
   position: relative;
   color: var(--px-ink);
+  min-height: 76px;
+  display: flex;
+  align-items: center;
+  transition:
+    transform 0.15s,
+    border-color 0.15s,
+    background 0.15s;
+}
+.px-visual-style:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--px-brand) 45%, var(--px-hairline));
 }
 .px-visual-style.is-selected {
   border-color: var(--px-brand);
   background: var(--px-surface-alt);
 }
-.px-visual-style img {
-  display: block;
-  width: 100%;
-  height: clamp(180px, 27vw, 320px);
-  object-fit: cover;
-  object-position: center 35%;
-}
 .px-style-caption {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 3px;
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: 10px;
   align-items: center;
-  padding: 14px 16px;
+  padding: 18px 20px;
   position: relative;
 }
 .px-style-caption strong {
   font: 700 18px/1.2 var(--px-font-display);
 }
-.px-style-caption small {
-  font-size: 11px;
-  color: var(--px-subtle);
-  grid-row: 2;
-}
 .px-style-caption > .px-icon {
-  grid-column: 2;
-  grid-row: 1/3;
   color: var(--px-brand);
+  flex: none;
 }
 .px-upload-grid {
   display: grid;
@@ -1315,30 +1314,20 @@ body.px-in-camera {
     width: 20px;
   }
   .px-visual-style-grid {
-    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
   .px-visual-style {
     border-radius: 15px;
-  }
-  .px-visual-style img {
-    height: 175px;
+    min-height: 62px;
   }
   .px-style-caption {
-    padding: 10px;
-    display: block;
+    padding: 14px 16px;
   }
   .px-style-caption strong {
-    font-size: 14px;
-  }
-  .px-style-caption small {
-    display: block;
-    margin-top: 3px;
-    font-size: 10px;
+    font-size: 15px;
   }
   .px-style-caption > .px-icon {
-    position: absolute;
-    right: 6px;
-    top: 8px;
     width: 18px;
     height: 18px;
   }
@@ -1427,22 +1416,6 @@ body.px-in-camera {
   }
 }
 
-.px-detail-ai-action {
-  align-self: center;
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  padding: 12px;
-  border: 0;
-  background: transparent;
-  color: var(--px-brand);
-  font-size: 12px;
-  font-weight: 700;
-}
-.px-detail-ai-action .px-icon {
-  width: 20px;
-  height: 20px;
-}
 /* Auth consistency: one quiet editorial background, no gratuitous shadows. */
 .login-showcase {
   background: var(--px-brand) !important;

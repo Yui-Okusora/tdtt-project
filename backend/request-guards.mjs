@@ -21,6 +21,8 @@ export const AI_METHODS = Object.freeze({
   "/api/v1/pose-candidates": "POST",
   "/api/v1/preview": "POST",
   "/api/v1/similarity": "POST",
+  "/api/v1/pose-skeleton": "POST",
+  "/api/v1/validate-skeleton": "POST",
 });
 
 export function jsonError(res, status, message, headers = {}, fields = {}) {

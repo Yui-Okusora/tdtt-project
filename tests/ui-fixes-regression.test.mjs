@@ -39,14 +39,15 @@ function check(name, fn) {
   console.log(`PASS ${count}. ${name}`);
 }
 
-// 1. Appearance modal flex scroll layout (no content bleeding under Close bar)
-check("appearance modal uses dedicated scroll container and fixed footer", () => {
+// 1. Appearance controls removed; font locked to Be Vietnam Pro and palette locked to Pink Rose
+check("appearance button and picker are removed, and design tokens lock Be Vietnam Pro + rose", () => {
   const appJs = read("js/app.js");
-  const v12Css = read("css/v12-integration.css");
-  assert.match(appJs, /class="px-appearance-scroll"/);
-  assert.match(v12Css, /\.modal\.appearance-modal\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*overflow:\s*hidden;[^}]*padding:\s*0;/s);
-  assert.match(v12Css, /\.appearance-modal \.px-appearance-scroll\s*\{[^}]*flex:\s*1;[^}]*overflow-y:\s*auto;/s);
-  assert.match(v12Css, /\.appearance-modal \.modal-actionbar\s*\{[^}]*flex:\s*none;/s);
+  const indexHtml = read("index.html");
+  const tokensCss = read("css/design-tokens.css");
+  assert.doesNotMatch(indexHtml, /id="appearanceBtn"/);
+  assert.doesNotMatch(appJs, /appearanceBtn|appearance-picker|font-safety/);
+  assert.match(tokensCss, /--px-font-body:\s*"Be Vietnam Pro"/);
+  assert.match(tokensCss, /--px-font-display:\s*"Be Vietnam Pro"/);
 });
 
 // 2. AI suggestion loading state shows skeleton cards + centered overlay + cancel button
@@ -98,7 +99,13 @@ check("PoseCarousel shows 6 poses initially and expands 6 -> 9 -> 12 with max 2 
     variant: i % 6,
   }));
 
+  state.aiPreviewByPose = {};
+  state.aiPreviewStatusByPose = {};
   state.poseLoadMoreClicks = 0;
+  for (let i = 0; i < 12; i++) {
+    state.aiPreviewByPose[`pose-${i + 1}`] = "data:image/png;base64,AA==";
+    state.aiPreviewStatusByPose[`pose-${i + 1}`] = "done";
+  }
   let html = PoseCarousel();
   assert.equal((html.match(/class="px-carousel-card /g) || []).length, 6);
   assert.match(html, /data-action="load-more-poses"[^>]*>Xem thêm 3 pose \(còn 2 lượt\)/);
@@ -115,6 +122,46 @@ check("PoseCarousel shows 6 poses initially and expands 6 -> 9 -> 12 with max 2 
 
   state.poseLoadMoreClicks = 0;
   state.aiCandidates = [];
+  state.aiPreviewByPose = {};
+  state.aiPreviewStatusByPose = {};
+});
+
+// 2c. PoseCarousel renders completed preview cards alongside PortraitOutlineLoader placeholders while sequential generation continues
+check("PoseCarousel shows ready preview image for card 1 and upload loader animation for pending cards", () => {
+  state.people = 2;
+  state.style = "Casual";
+  state.backgroundPhoto = "data:image/png;base64,AA==";
+  state.groupPhoto = "data:image/png;base64,AA==";
+  state.aiValidation = {
+    background: { valid: true },
+    group: { valid: true, validatedPeopleCount: 2 },
+  };
+  state.analyzing = false;
+  state.recommendationsReady = true;
+  state.aiCandidates = Array.from({ length: 6 }, (_, i) => ({
+    id: `seq-${i + 1}`,
+    filename: `seq-${i + 1}.jpg`,
+    title: `Pose ${i + 1}`,
+    description: `Desc ${i + 1}`,
+    previewUrl: null,
+    variant: i % 6,
+  }));
+  state.aiPreviewByPose = { "seq-1": "data:image/jpeg;base64,AA==" };
+  state.aiPreviewStatusByPose = {
+    "seq-1": "done",
+    "seq-2": "loading",
+    "seq-3": "pending",
+    "seq-4": "pending",
+    "seq-5": "pending",
+    "seq-6": "pending",
+  };
+  const html = PoseCarousel();
+  assert.equal((html.match(/px-pose-real-img/g) || []).length, 1);
+  assert.equal((html.match(/px-pose-generating-slot/g) || []).length, 5);
+  assert.equal((html.match(/px-portrait-loader-upload/g) || []).length, 5);
+  state.aiCandidates = [];
+  state.aiPreviewByPose = {};
+  state.aiPreviewStatusByPose = {};
 });
 
 // 3. Similarity loading box has pulse/shimmer visual indicators

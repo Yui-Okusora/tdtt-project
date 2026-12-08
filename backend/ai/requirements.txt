@@ -7,3 +7,4 @@ pgvector>=0.3.5
 pillow>=10.4.0
 python-multipart>=0.0.12
 pydantic>=2.8.0
+ultralytics>=8.3.0

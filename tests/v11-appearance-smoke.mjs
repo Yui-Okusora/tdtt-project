@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+
 const dir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 let stored = new Map();
 globalThis.localStorage = {
@@ -17,86 +18,62 @@ globalThis.document = {
     selector === 'meta[name="theme-color"]' ? meta : null,
   getElementById: () => null,
 };
-const { FONTS, PALETTES, getAppearance, setAppearance } =
+
+const { FONTS, PALETTES, getAppearance, setAppearance, initAppearance } =
   await import("../js/services/appearance.js");
-const { renderAppearancePicker } =
-  await import("../js/views/appearance-picker.js");
+
 let count = 0;
 const test = (name, fn) => {
   fn();
   count++;
   console.log("PASS", name);
 };
-test("Exactly 19 palettes / 9 original v6 font presets", () => {
-  assert.equal(PALETTES.length, 19);
-  assert.equal(FONTS.length, 9);
-  assert.deepEqual(
-    FONTS.map((f) => f.id),
-    [
-      "original",
-      "sweet",
-      "editorial",
-      "fashion",
-      "nightshade",
-      "caesar",
-      "honk",
-      "nabla",
-      "metal",
-    ],
-  );
+
+test("Locked to 1 Pink Rose palette and 1 Be Vietnam Pro font", () => {
+  assert.equal(PALETTES.length, 1);
+  assert.equal(PALETTES[0].id, "rose");
+  assert.equal(FONTS.length, 1);
+  assert.equal(FONTS[0].id, "be-vietnam-pro");
+  assert.match(FONTS[0].body, /Be Vietnam Pro/);
+  assert.match(FONTS[0].heading, /Be Vietnam Pro/);
+  assert.match(FONTS[0].brand, /Be Vietnam Pro/);
 });
-test("Initial appearance uses safe v10 editorial default", () =>
-  assert.equal(getAppearance().font, "editorial"));
-test("Font chooser contains 9 font options", () => {
-  const markup = renderAppearancePicker();
-  assert.equal((markup.match(/data-font-choice=/g) || []).length, 9);
-  assert.equal((markup.match(/data-palette-choice=/g) || []).length, 19);
-  assert.ok(markup.includes("px-font-picker"));
-  assert.ok(markup.includes("px-theme-picker"));
-});
-test("Sweet preset changes actual v9 CSS variables", () => {
-  setAppearance({ font: "sweet" });
-  assert.equal(html.dataset.font, "sweet");
-  assert.match(props.get("--px-font-body"), /Quicksand/);
-  assert.match(props.get("--px-font-display"), /Quicksand/);
-  assert.match(props.get("--font-brand"), /Coiny/);
-  assert.equal(getAppearance().font, "sweet");
-});
-test("Change palette without resetting font", () => {
-  setAppearance({ palette: "ocean" });
-  assert.equal(getAppearance().font, "sweet");
-  assert.equal(html.dataset.palette, "ocean");
-  assert.equal(props.get("--accent"), "#167d9d");
-});
-test("Preserve migrated v10 stored studio choice", () => {
+
+test("Appearance always resolves to rose + be-vietnam-pro regardless of stored values", () => {
   stored.set(
     "poseximi-appearance-v1",
-    JSON.stringify({ palette: "rose", font: "studio" }),
+    JSON.stringify({ palette: "ocean", font: "sweet" }),
   );
-  assert.equal(getAppearance().font, "editorial");
+  assert.deepEqual(getAppearance(), { palette: "rose", font: "be-vietnam-pro" });
+  const applied = initAppearance();
+  assert.deepEqual(applied, { palette: "rose", font: "be-vietnam-pro" });
+  assert.equal(html.dataset.palette, "rose");
+  assert.equal(html.dataset.font, "be-vietnam-pro");
+  assert.equal(props.get("--accent"), "#8c2044");
+  assert.match(props.get("--px-font-body"), /Be Vietnam Pro/);
+  assert.match(props.get("--px-font-display"), /Be Vietnam Pro/);
 });
-test("Every decorative font keeps accented UI text on Be Vietnam Pro", () => {
-  for (const f of FONTS.filter((f) =>
-    ["nightshade", "caesar", "honk", "nabla", "metal"].includes(f.id),
-  )) {
-    assert.match(f.body, /Be Vietnam Pro/);
-    assert.match(f.heading, /Be Vietnam Pro/);
-  }
+
+test("setAppearance keeps Pink Rose and Be Vietnam Pro locked", () => {
+  setAppearance({ palette: "ocean", font: "sweet" });
+  assert.equal(html.dataset.palette, "rose");
+  assert.equal(html.dataset.font, "be-vietnam-pro");
+  assert.equal(props.get("--accent"), "#8c2044");
+  assert.match(props.get("--px-font-body"), /Be Vietnam Pro/);
 });
-test("The v9 hardcoded design font lock is removed", () => {
-  const css = fs.readFileSync(resolve(dir, "css/design-tokens.css"), "utf8");
-  assert.match(css, /--px-font-body: var\(--font-body/);
-  assert.match(css, /--px-font-display: var\(--font-heading/);
-  assert.match(css, /\.px-brand strong \{font-family:var\(--font-brand/);
+
+test("Appearance picker button is removed and Be Vietnam Pro is loaded in index.html", () => {
+  const indexHtml = fs.readFileSync(resolve(dir, "index.html"), "utf8");
+  assert.ok(!indexHtml.includes('id="appearanceBtn"'));
+  assert.match(indexHtml, /family=Be\+Vietnam\+Pro/);
 });
-test("v6 selection artwork is restored without removing v10 images", () => {
-  const wizard = fs.readFileSync(
-    resolve(dir, "js/components/CreateSessionWizard.js"),
-    "utf8",
-  );
-  assert.match(wizard, /px-v6-style-icon/);
-  assert.match(wizard, /assets\/guide\/\$\{name\.toLowerCase\(\)\}/);
-  for (const style of ["casual", "fashion", "jojo"])
-    assert.ok(fs.existsSync(resolve(dir, `assets/style-${style}.png`)));
+
+test("design-tokens.css and appearance.css use Be Vietnam Pro", () => {
+  const tokensCss = fs.readFileSync(resolve(dir, "css/design-tokens.css"), "utf8");
+  const appCss = fs.readFileSync(resolve(dir, "css/appearance.css"), "utf8");
+  assert.match(tokensCss, /--px-font-body:\s*"Be Vietnam Pro"/);
+  assert.match(tokensCss, /--px-font-display:\s*"Be Vietnam Pro"/);
+  assert.match(appCss, /--font-body:\s*"Be Vietnam Pro"/);
 });
-console.log(`${count}/${count} v11 appearance smoke checks passed`);
+
+console.log(`${count}/${count} locked appearance checks passed`);

@@ -100,7 +100,7 @@
 }
 .px-photo-naming h2 {
   font: 700 clamp(20px, 2.6vw, 27px)/1.3
-    var(--px-font-display, "Bricolage Grotesque", sans-serif);
+    var(--px-font-display, "Be Vietnam Pro", sans-serif);
   margin: 4px 0 0;
 }
 .px-photo-naming-step {

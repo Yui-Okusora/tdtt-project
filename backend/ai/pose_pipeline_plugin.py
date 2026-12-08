@@ -20,6 +20,14 @@ from PIL import Image, UnidentifiedImageError
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
+from backend.ai.yolo_pose_service import (
+    BONE_GROUPS,
+    extract_skeleton_from_bytes,
+    map_group_status_to_bones,
+    summarize_skeleton_comparison,
+    visible_bone_groups,
+)
+
 
 def _load_env_file(env_path: Path) -> None:
     if not env_path.is_file():
@@ -68,6 +76,10 @@ class PosePipelineConfig:
     # D1-Omni image-token count depends on its tokenizer; retry smaller if the context overflows.
     similarity_max_edge: int = max(96, min(512, int(os.getenv("SIMILARITY_MODEL_MAX_EDGE", "512"))))
     similarity_retry_edge: int = max(128, min(384, int(os.getenv("SIMILARITY_RETRY_MAX_EDGE", "256"))))
+    yolo_pose_model: str = os.getenv("YOLO_POSE_MODEL", "yolo11n-pose.pt")
+    yolo_pose_device: str = os.getenv("YOLO_POSE_DEVICE", "cpu")
+    skeleton_validate_model: str = os.getenv("SKELETON_VALIDATE_MODEL") or os.getenv("SYS1_MODEL", "d1-omni-2b")
+    skeleton_choice_min_prob: float = float(os.getenv("SKELETON_CHOICE_MIN_PROB", "0.55"))
 
 
 config = PosePipelineConfig()
@@ -140,6 +152,26 @@ class CaptureSimilarityResponse(BaseModel):
     subject_count_match: bool = True
     gate_reason: str | None = None
     reference_mode: str = "composite"
+    raw_answers: dict[str, Any]
+    timings_sec: dict[str, float]
+
+
+class PoseSkeletonResponse(BaseModel):
+    image_width: int
+    image_height: int
+    person_count: int
+    persons: list[dict[str, Any]]
+    bones: list[dict[str, Any]]
+    timings_sec: dict[str, float]
+
+
+class SkeletonValidateResponse(BaseModel):
+    person_detected: bool
+    expected_people: int | None = None
+    detected_people: int = 0
+    group_status: dict[str, bool]
+    bone_status: dict[str, bool]
+    all_correct: bool
     raw_answers: dict[str, Any]
     timings_sec: dict[str, float]
 
@@ -1662,6 +1694,245 @@ async def stage3_similarity_endpoint(
     )
 
 
+# ==============================================================================
+# STAGE 2.5 / REALTIME: YOLO11n-Pose Skeleton Extraction & System-1 Validate
+# ==============================================================================
+
+
+async def evaluate_skeleton_alignment(
+    reference_skeleton: dict[str, Any],
+    live_skeleton: dict[str, Any],
+    expected_people: int | None = None,
+) -> SkeletonValidateResponse:
+    """Uses System-1 (/v1/systemone) on two YOLO skeletons to judge per-limb correctness."""
+    t_total = time.perf_counter()
+    ref_persons = reference_skeleton.get("persons") or []
+    live_persons = live_skeleton.get("persons") or []
+
+    if not live_persons or not ref_persons:
+        group_status = {grp: False for grp in BONE_GROUPS}
+        return SkeletonValidateResponse(
+            person_detected=bool(live_persons),
+            expected_people=expected_people,
+            detected_people=len(live_persons),
+            group_status=group_status,
+            bone_status=map_group_status_to_bones(group_status),
+            all_correct=False,
+            raw_answers={},
+            timings_sec={"total": round(time.perf_counter() - t_total, 3)},
+        )
+
+    if expected_people is not None and len(live_persons) != expected_people:
+        group_status = {grp: False for grp in BONE_GROUPS}
+        return SkeletonValidateResponse(
+            person_detected=True,
+            expected_people=expected_people,
+            detected_people=len(live_persons),
+            group_status=group_status,
+            bone_status=map_group_status_to_bones(group_status),
+            all_correct=False,
+            raw_answers={"reason": "person_count_mismatch"},
+            timings_sec={"total": round(time.perf_counter() - t_total, 3)},
+        )
+
+    t_prep = time.perf_counter()
+    ref_img_b64, live_img_b64, summary_text = await asyncio.to_thread(
+        summarize_skeleton_comparison, reference_skeleton, live_skeleton
+    )
+    prep_sec = round(time.perf_counter() - t_prep, 3)
+
+    ref_vis = visible_bone_groups(reference_skeleton)
+    live_vis = visible_bone_groups(live_skeleton)
+
+    questions = {
+        "head_torso_ok": {
+            "type": "choice",
+            "instructions": (
+                f"{summary_text}\n"
+                "Compare ONLY the head, neck, shoulders, and torso tilt (cyan segments) between Image 2 (live) and Image 1 (reference). "
+                "Does the live head/torso posture match the reference pose closely enough?"
+            ),
+            "criteria": {
+                "yes": "Head tilt, shoulder angle, and torso lean closely match Image 1",
+                "no": "Head or torso lean/orientation differs noticeably from Image 1",
+            },
+        },
+        "left_arm_ok": {
+            "type": "choice",
+            "instructions": (
+                f"{summary_text}\n"
+                "Compare ONLY the LEFT arm (blue segments: shoulder-elbow-wrist) in Image 2 against Image 1. "
+                "Are the left upper arm elevation and elbow bend aligned with Image 1?"
+            ),
+            "criteria": {
+                "yes": "Left arm angle and bend match Image 1 well",
+                "no": "Left arm position or elbow bend differs from Image 1",
+            },
+        },
+        "right_arm_ok": {
+            "type": "choice",
+            "instructions": (
+                f"{summary_text}\n"
+                "Compare ONLY the RIGHT arm (orange segments: shoulder-elbow-wrist) in Image 2 against Image 1. "
+                "Are the right upper arm elevation and elbow bend aligned with Image 1?"
+            ),
+            "criteria": {
+                "yes": "Right arm angle and bend match Image 1 well",
+                "no": "Right arm position or elbow bend differs from Image 1",
+            },
+        },
+        "left_leg_ok": {
+            "type": "choice",
+            "instructions": (
+                f"{summary_text}\n"
+                "Compare ONLY the LEFT leg (purple segments: hip-knee-ankle) in Image 2 against Image 1. "
+                "If legs are not shown in Image 1, answer yes; otherwise check whether the left leg stance matches Image 1."
+            ),
+            "criteria": {
+                "yes": "Left leg stance/bend matches Image 1 (or legs not part of Image 1 framing)",
+                "no": "Left leg position or knee bend differs from Image 1",
+            },
+        },
+        "right_leg_ok": {
+            "type": "choice",
+            "instructions": (
+                f"{summary_text}\n"
+                "Compare ONLY the RIGHT leg (yellow segments: hip-knee-ankle) in Image 2 against Image 1. "
+                "If legs are not shown in Image 1, answer yes; otherwise check whether the right leg stance matches Image 1."
+            ),
+            "criteria": {
+                "yes": "Right leg stance/bend matches Image 1 (or legs not part of Image 1 framing)",
+                "no": "Right leg position or knee bend differs from Image 1",
+            },
+        },
+    }
+
+    client = get_http_client()
+    preload_wait_sec = await ensure_model_ready(client, config.skeleton_validate_model)
+
+    payload = {
+        "model": config.skeleton_validate_model,
+        "state": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Image 1 (reference pose skeleton):"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{ref_img_b64}"}},
+                    {"type": "text", "text": "Image 2 (live user camera skeleton):"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{live_img_b64}"}},
+                ],
+            }
+        ],
+        "questions": questions,
+    }
+
+    t_inf = time.perf_counter()
+    res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=60.0)
+    _raise_with_detail(res, "systemone_skeleton")
+    inference_sec = round(time.perf_counter() - t_inf, 3)
+
+    answers = res.json().get("answers") or {}
+    min_prob = config.skeleton_choice_min_prob
+
+    group_status: dict[str, bool] = {}
+    for grp in BONE_GROUPS:
+        if not ref_vis.get(grp, False):
+            # Group is not in the reference framing (e.g. half-body preview has no legs).
+            group_status[grp] = True
+            continue
+        if not live_vis.get(grp, False):
+            group_status[grp] = False
+            continue
+        group_status[grp] = _choice_matches(
+            answers.get(f"{grp}_ok"),
+            expected="yes",
+            min_prob=min_prob,
+        )
+
+    bone_status = map_group_status_to_bones(group_status)
+    all_correct = all(group_status.values())
+
+    return SkeletonValidateResponse(
+        person_detected=True,
+        expected_people=expected_people,
+        detected_people=len(live_persons),
+        group_status=group_status,
+        bone_status=bone_status,
+        all_correct=all_correct,
+        raw_answers=answers,
+        timings_sec={
+            "preprocess": prep_sec,
+            "preload_wait": float(preload_wait_sec or 0.0),
+            "inference": inference_sec,
+            "total": round(time.perf_counter() - t_total, 3),
+        },
+    )
+
+
+@pose_router.post("/pose-skeleton", response_model=PoseSkeletonResponse)
+async def pose_skeleton_endpoint(
+    image: UploadFile = File(...),
+    people_count: int | None = Form(None),
+):
+    """Extracts 17-keypoint COCO skeleton(s) using YOLO11n-pose on CPU."""
+    if people_count is not None and not (1 <= people_count <= 4):
+        raise HTTPException(status_code=422, detail="people_count must be between 1 and 4.")
+    img_bytes = await image.read()
+    if not img_bytes or len(img_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Image must be 1 byte to 10 MB")
+
+    t0 = time.perf_counter()
+    try:
+        result = await asyncio.to_thread(
+            extract_skeleton_from_bytes,
+            img_bytes,
+            model_name=config.yolo_pose_model,
+            device=config.yolo_pose_device,
+            max_people=people_count or 4,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"message": str(exc), "code": "YOLO_POSE_UNAVAILABLE"},
+        ) from exc
+
+    return PoseSkeletonResponse(
+        image_width=result["image_width"],
+        image_height=result["image_height"],
+        person_count=result["person_count"],
+        persons=result["persons"],
+        bones=result["bones"],
+        timings_sec={"total": round(time.perf_counter() - t0, 3)},
+    )
+
+
+@pose_router.post("/validate-skeleton", response_model=SkeletonValidateResponse)
+async def validate_skeleton_endpoint(
+    reference_skeleton_json: str = Form(...),
+    live_skeleton_json: str = Form(...),
+    people_count: int | None = Form(None),
+):
+    """Validates live camera skeleton against reference preview skeleton using System-1."""
+    if people_count is not None and not (1 <= people_count <= 4):
+        raise HTTPException(status_code=422, detail="people_count must be between 1 and 4.")
+    try:
+        ref_skeleton = json.loads(reference_skeleton_json)
+        live_skeleton = json.loads(live_skeleton_json)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid skeleton JSON: {exc}") from exc
+
+    if not isinstance(ref_skeleton, dict) or not isinstance(live_skeleton, dict):
+        raise HTTPException(status_code=422, detail="Skeleton payloads must be JSON objects.")
+
+    return await evaluate_skeleton_alignment(
+        reference_skeleton=ref_skeleton,
+        live_skeleton=live_skeleton,
+        expected_people=people_count,
+    )
+
+
 @pose_router.get("/benchmarks")
 async def get_benchmarks_endpoint(
     stage: str | None = None,
@@ -1770,6 +2041,8 @@ async def ai_health_endpoint():
             "vlm": config.vlm_model,
             "embed": config.embed_model,
             "rerank": config.rerank_model,
+            "yolo_pose": config.yolo_pose_model,
+            "skeleton_validate": config.skeleton_validate_model,
         },
         "upload_usability_min_score": config.upload_usability_min_score,
         "upload_validate_max_edge": config.upload_validate_max_edge,

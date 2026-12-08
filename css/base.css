@@ -11,7 +11,7 @@
   --peach: #f8e5dc;
   --radius: 19px;
   --shadow: 0 10px 30px rgba(53, 35, 70, 0.055);
-  font-family: "DM Sans", sans-serif;
+  font-family: "Be Vietnam Pro", Arial, sans-serif;
   color: var(--ink);
 }
 * {
@@ -54,7 +54,7 @@ h1,
 h2,
 h3,
 h4 {
-  font-family: "Plus Jakarta Sans", sans-serif;
+  font-family: "Be Vietnam Pro", Arial, sans-serif;
 }
 button:focus-visible,
 a:focus-visible,

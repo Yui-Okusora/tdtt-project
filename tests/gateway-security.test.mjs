@@ -33,7 +33,7 @@ test("gateway serves frontend with security headers and health checks", async (t
   assert.equal((await fetch(base + "/api/v1/health?token=MustNotGoInURL")).status, 400);
   const sw = await fetch(base + "/sw.js");
   assert.equal(sw.status, 200);
-  assert.match(await sw.text(), /poseximi-v17-router-aware-ai/);
+  assert.match(await sw.text(), /poseximi-v\d+-/);
 });
 
 test("AI proxy enforces methods, upload sizes, CORS, and strips cookies", async (t) => {

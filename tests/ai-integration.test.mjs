@@ -7,6 +7,8 @@ import {
   fetchPoseCandidates,
   previewPose,
   evaluateCaptureSimilarity,
+  extractPoseSkeleton,
+  validatePoseSkeleton,
   normalizeSimilarityResult,
   checkAiHealth,
   API_CONFIG,
@@ -130,6 +132,51 @@ async function startTestServers() {
       return;
     }
 
+    if (req.url === "/api/v1/pose-skeleton" && req.method === "POST") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          image_width: 384,
+          image_height: 512,
+          person_count: 1,
+          persons: [
+            {
+              confidence: 0.94,
+              center_x: 0.5,
+              keypoints: Array.from({ length: 17 }, (_, i) => [0.5, 0.2 + i * 0.03, 0.9]),
+              angles: { torso_tilt: 88.0, left_elbow: 155.0, right_elbow: 160.0 },
+            },
+          ],
+          bones: [{ from: 5, to: 7, id: "5-7", group: "left_arm" }],
+          timings_sec: { total: 0.02 },
+        }),
+      );
+      return;
+    }
+
+    if (req.url === "/api/v1/validate-skeleton" && req.method === "POST") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          person_detected: true,
+          expected_people: 2,
+          detected_people: 1,
+          group_status: {
+            head_torso: true,
+            left_arm: true,
+            right_arm: false,
+            left_leg: true,
+            right_leg: true,
+          },
+          bone_status: { "5-7": true, "6-8": false },
+          all_correct: false,
+          raw_answers: {},
+          timings_sec: { total: 0.12 },
+        }),
+      );
+      return;
+    }
+
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ detail: "Not found" }));
   });
@@ -205,15 +252,24 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
     variant: idx,
   }));
 
+  state.aiPreviewByPose = {
+    "casual_pose_2_person_001265.jpg": `data:image/png;base64,${TINY_PNG_B64}`,
+  };
+  state.aiPreviewStatusByPose = {
+    "casual_pose_2_person_001265.jpg": "done",
+  };
+
   assert.equal(poseList().length, 1);
   const carouselHtml = PoseCarousel();
   assert.match(carouselHtml, /px-pose-real-img/);
   assert.match(carouselHtml, /Xem tư thế/); // v12+ design omits numeric badges
-  assert.match(carouselHtml, /seated near the sunlit window/);
+  assert.doesNotMatch(carouselHtml, /Gợi ý bối cảnh AI/);
 
   const detailHtml = PoseDetailModal("casual_pose_2_person_001265.jpg");
-  assert.match(detailHtml, /Two friends leaning slightly/);
-  assert.match(detailHtml, /preview-pose/);
+  assert.doesNotMatch(detailHtml, /Two friends leaning slightly/);
+  assert.doesNotMatch(detailHtml, /<h2>/);
+  assert.doesNotMatch(detailHtml, /preview-pose/);
+  assert.match(detailHtml, /select-pose/);
 
   // Stage 2: Preview composite
   const stage2 = await previewPose({
@@ -231,9 +287,29 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
   state.aiPreviewByPose[state.poseId] = stage2.imageUrl;
   state.previewImage = stage2.imageUrl;
 
+  state.camera.stream = {};
   const camHtml = CameraScreen();
   assert.match(camHtml, /AI PREVIEW/);
   assert.match(camHtml, /px-pose-real-img/);
+  assert.match(camHtml, /toggle-realtime-pose/);
+  state.camera.stream = null;
+
+  // Realtime YOLO Pose skeleton extraction & System-1 skeleton validation
+  const skel = await extractPoseSkeleton({
+    image: stage2.imageUrl,
+    peopleCount: 2,
+  });
+  assert.equal(skel.person_count, 1);
+  assert.equal(skel.bones[0].id, "5-7");
+
+  const skelValidation = await validatePoseSkeleton({
+    referenceSkeleton: skel,
+    liveSkeleton: skel,
+    peopleCount: 2,
+  });
+  assert.equal(skelValidation.person_detected, true);
+  assert.equal(skelValidation.bone_status["5-7"], true);
+  assert.equal(skelValidation.bone_status["6-8"], false);
 
   // Stage 3: Capture similarity check
   state.capturedPhoto = TINY_PNG_DATA_URL;
@@ -266,12 +342,15 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
 
   // Reset state cleanly
   state.aiCandidates = [];
+  state.aiPreviewByPose = {};
+  state.aiPreviewStatusByPose = {};
   state.aiAnalysis = null;
   state.aiValidationError = null;
   state.similarityResult = null;
   state.previewImage = null;
   state.capturedPhoto = null;
   state.poseId = null;
+  state.camera.stream = null;
 });
 
 test("frontend exposes retry guidance for router busy responses", async (t) => {
