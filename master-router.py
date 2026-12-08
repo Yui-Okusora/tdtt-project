@@ -424,6 +424,25 @@ def _parse_loaded_model_names(payload: object) -> list[str]:
             names.append(name)
     return names
 
+def _parse_resident_model_names(payload: object) -> list[str]:
+    """Returns only models actively loaded in VRAM/RAM (handles llama.cpp router status objects)."""
+    items = payload.get("data", payload.get("models", [])) if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        return []
+    loaded = []
+    for item in items:
+        if isinstance(item, str) and item:
+            loaded.append(item)
+        elif isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
+            status = item.get("status")
+            if isinstance(status, dict):
+                state = status.get("value") or status.get("state")
+                if state != "loaded":
+                    continue
+            elif isinstance(status, str) and status != "loaded":
+                continue
+            loaded.append(item["id"])
+    return loaded
 
 async def sync_backend_loaded_models(backend_id: str) -> None:
     cfg = BACKENDS[backend_id]
@@ -435,7 +454,7 @@ async def sync_backend_loaded_models(backend_id: str) -> None:
     try:
         response = await client.get(f"{cfg.url}/v1/models", timeout=10.0)
         response.raise_for_status()
-        names = _parse_loaded_model_names(response.json())
+        names = _parse_resident_model_names(response.json())
     except (httpx.HTTPError, ValueError) as exc:
         raise RuntimeError(f"Could not reconcile loaded models for backend '{backend_id}'") from exc
 
@@ -604,8 +623,19 @@ async def acquire_model(
                 break
 
             if not wait_for_model:
-                entry = await _load_model_locked(backend_id, model_name)
-                break
+                try:
+                    entry = await _load_model_locked(backend_id, model_name)
+                    break
+                except HTTPException:
+                    victim = _pick_eviction_victim(table, None)
+                    if victim is not None:
+                        await _unload_model_locked(backend_id, victim.model_name)
+                        continue
+                    if any(item.in_flight > 0 for item in table.values()):
+                        cfg.model_freed_event.clear()
+                        wait_for_model = True
+                        continue
+                    raise
 
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
@@ -971,9 +1001,11 @@ def _release_gpu_request(request: GPURequest) -> None:
 async def _downgrade_backend_lease(lease: BackendLease | None) -> None:
     global active_exclusive_requests
     request = lease.gpu_request if lease is not None else None
-    if request is None or not request.exclusive or request.released:
+    if request is None:
         return
     async with state_condition:
+        if not request.exclusive or request.released:
+            return
         request.exclusive = False
         active_exclusive_requests -= 1
         await _pump_scheduler_locked()
