@@ -3,6 +3,7 @@ import { state, currentPose } from "../state.js";
 import { iconMarkup } from "../icons.js";
 import { safe } from "../ui.js";
 import { poseSVG } from "../art.js";
+import { LoadingVideo } from "./LoadingIndicators.js";
 
 const cameraButton = (action, icon, label, extra = "") =>
   `<button type="button" class="px-camera-control" data-action="${action}" aria-label="${safe(label)}" title="${safe(label)}" ${extra}>${iconMarkup(icon)}<span>${safe(label)}</span></button>`;
@@ -23,6 +24,22 @@ export function CameraScreen() {
     photo = state.capturedPhoto;
   const camera = state.camera;
   const hasAiComposite = Boolean(state.aiPreviewByPose?.[pose.id]);
+
+  if (camera.skeletonPreparing) {
+    return `<section class="px-camera-screen px-camera-preparing" id="pxCameraScreen" aria-label="Đang chuẩn bị khung xương mẫu">
+      <div class="px-pose-loading-stage px-camera-preparing-stage" aria-busy="true">
+        <div class="px-ai-loading-overlay" role="status" aria-live="polite">
+          <div class="px-ai-loading-card">
+            ${LoadingVideo({ className: "px-loading-video-pose", label: "Đang trích xuất khung xương mẫu" })}
+            <strong class="px-thinking-title"><span>AI đang chuẩn bị khung xương mẫu</span><span class="px-thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span></strong>
+            <p id="skeletonThinkingText" class="px-thinking-status">Đang nhận diện tư thế từ ảnh xem trước…</p>
+            <button type="button" class="btn btn-outline px-ai-cancel-btn" data-action="cancel-skeleton-prepare">Hủy &amp; quay lại chọn pose</button>
+          </div>
+        </div>
+      </div>
+    </section>`;
+  }
+
   return `<section class="px-camera-screen ${camera.capturing ? "is-taking-photo" : ""}" id="pxCameraScreen" aria-label="Studio camera">
  <div class="px-camera-viewport ${camera.facing === "user" ? "is-selfie" : ""}" id="captureDropzone">
    ${
@@ -32,7 +49,14 @@ export function CameraScreen() {
        <canvas id="poseSkeletonCanvas" class="px-skeleton-canvas" aria-hidden="true"></canvas>`
      : `<div class="px-camera-empty">${iconMarkup("camera")}<strong>${camera.requesting ? "Đang khởi động camera…" : "Sẵn sàng ghi lại khoảnh khắc"}</strong><p>${camera.requesting ? "Hãy cấp quyền truy cập nếu trình duyệt yêu cầu." : "Đặt điện thoại ổn định, mở camera để bắt đầu."}</p></div>`
    }
-   ${live && !photo && camera.realtimeCheckEnabled ? `<div id="skeletonStatusBadge" class="px-camera-skeleton-status" role="status" aria-live="polite">${camera.skeletonLoading ? `<span class="px-ai-pulse-dot" aria-hidden="true"></span><span>Đang trích xuất khung xương mẫu…</span>` : "Đứng theo khung xương mẫu trên màn hình"}</div>` : ""}
+   ${
+     camera.realtimeCheckEnabled && !photo ?
+       `<aside class="px-ref-skeleton-note" aria-label="Khung xương mẫu cố định của tư thế">
+     <div class="px-ref-skeleton-head"><span>SKELETON MẪU</span></div>
+     <div class="px-ref-skeleton-box"><canvas id="refSkeletonCanvas" aria-hidden="true"></canvas></div>
+   </aside>`
+     : ""
+   }
    ${
      camera.showPoseOverlay && !photo ?
        `<aside class="px-pose-note" aria-label="Ảnh mẫu tư thế đang chọn">
@@ -52,7 +76,8 @@ export function CameraScreen() {
          `<div class="px-camera-tools">
         <button type="button" class="px-tool-pill ${camera.showPoseOverlay ? "is-active" : ""}" data-action="toggle-pose-overlay" aria-pressed="${camera.showPoseOverlay}">${camera.showPoseOverlay ? "Ẩn pose" : "Hiện pose"}</button>
         <button type="button" class="px-tool-pill ${camera.realtimeCheckEnabled ? "is-active" : ""}" data-action="toggle-realtime-pose" aria-pressed="${camera.realtimeCheckEnabled}">Skeleton ${camera.realtimeCheckEnabled ? "Bật" : "Tắt"}</button>
-      </div>`
+      </div>
+      ${camera.realtimeCheckEnabled ? `<div id="skeletonStatusBadge" class="px-camera-skeleton-status" role="status" aria-live="polite">${camera.skeletonLoading ? `<span class="px-ai-pulse-dot" aria-hidden="true"></span><span>Đang trích xuất khung xương mẫu…</span>` : "Đứng vào khung hình để kiểm tra dáng"}</div>` : ""}`
        : ""
      }
      <div class="px-camera-spacer"></div>

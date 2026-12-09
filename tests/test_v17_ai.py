@@ -613,6 +613,8 @@ async def test_yolo_skeleton_and_system1_validate():
         assert res.group_status['right_arm'] is False
         assert res.bone_status['5-7'] is True
         assert res.bone_status['6-8'] is False
+        assert res.live_person_bone_status[0]['5-7'] is True
+        assert res.live_person_bone_status[0]['6-8'] is False
         assert res.all_correct is False
 
         # 3. Fewer people in live frame (1 vs 2 expected) still validates slot 0 green/red & slot 1 red
@@ -628,6 +630,8 @@ async def test_yolo_skeleton_and_system1_validate():
         assert len(duo_res.person_bone_status) == 2
         assert duo_res.person_bone_status[0]['5-7'] is True
         assert duo_res.person_bone_status[1]['5-7'] is False
+        assert len(duo_res.live_person_bone_status) == 1
+        assert duo_res.live_person_bone_status[0]['5-7'] is True
 
         empty_res = await context['evaluate_skeleton_alignment'](ref_skel, {'person_count': 0, 'persons': []}, expected_people=1)
         assert empty_res.person_detected is False

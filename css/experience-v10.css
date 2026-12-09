@@ -2,7 +2,7 @@
 .px-pose-note {
   position: absolute;
   z-index: 3;
-  top: calc(132px + env(safe-area-inset-top));
+  top: calc(164px + env(safe-area-inset-top));
   right: clamp(14px, 3vw, 30px);
   width: clamp(124px, 26vw, 208px);
   border-radius: 18px;
@@ -156,7 +156,7 @@
 }
 @media (max-width: 580px) {
   .px-pose-note {
-    top: calc(113px + env(safe-area-inset-top));
+    top: calc(154px + env(safe-area-inset-top));
     right: 12px;
     width: clamp(112px, 33vw, 150px);
     border-radius: 14px;
