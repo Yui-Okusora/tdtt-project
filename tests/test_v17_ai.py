@@ -42,9 +42,12 @@ _sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.ai.yolo_pose_service import (
     BONE_GROUPS,
     compute_pose_angles,
+    evaluate_group_angle_deltas,
     map_group_status_to_bones,
+    match_live_to_reference_persons,
     summarize_skeleton_comparison,
     visible_bone_groups,
+    visible_bone_groups_for_person,
 )
 
 context = {
@@ -55,9 +58,12 @@ context = {
     'BaseModel': BaseModel, 'Any': __import__('typing').Any,
     'Vector': lambda v: v,
     'BONE_GROUPS': BONE_GROUPS,
+    'evaluate_group_angle_deltas': evaluate_group_angle_deltas,
     'map_group_status_to_bones': map_group_status_to_bones,
+    'match_live_to_reference_persons': match_live_to_reference_persons,
     'summarize_skeleton_comparison': summarize_skeleton_comparison,
     'visible_bone_groups': visible_bone_groups,
+    'visible_bone_groups_for_person': visible_bone_groups_for_person,
     'DB_SUPPORTS': {'lying', 'seated', 'leaning', 'airborne', 'ground'},
     'SUPPORT_ALIASES': {'sofa': 'seated', 'couch': 'seated', 'chair': 'seated'},
     'AI_BENCHMARKS_DDL': 'CREATE TABLE IF NOT EXISTS ai_benchmarks (...);',
@@ -87,7 +93,8 @@ context = {
         yolo_pose_model='yolo11n-pose.pt',
         yolo_pose_device='cpu',
         skeleton_validate_model='d1-omni-2b',
-        skeleton_choice_min_prob=0.55,
+        skeleton_choice_min_prob=0.45,
+        skeleton_angle_tolerance_deg=15.0,
     ),
 }
 exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)] + NODES, type_ignores=[])), str(SOURCE), 'exec'), context)
@@ -565,7 +572,7 @@ async def test_yolo_skeleton_and_system1_validate():
     live_skel = {'person_count': 1, 'persons': [make_person()]}
     ref_b64, live_b64, summary = summarize_skeleton_comparison(ref_skel, live_skel)
     assert len(ref_b64) > 100 and len(live_b64) > 100
-    assert 'Person 1 angles:' in summary
+    assert 'Matched pair ref#1 <-> live#1 angles:' in summary
 
     class FakeClient:
         async def post(self, url, json=None, timeout=None):
@@ -586,13 +593,41 @@ async def test_yolo_skeleton_and_system1_validate():
     context['get_http_client'] = lambda: FakeClient()
     context['ensure_model_ready'] = fake_ready
     try:
-        res = await context['evaluate_skeleton_alignment'](ref_skel, live_skel, expected_people=1)
+        # 1. Tolerant angle delta (~10 deg <= 15 deg tolerance) passes even if System-1 says 'no' on right_arm
+        slightly_shifted = make_person()
+        slightly_shifted['angles'] = {**slightly_shifted['angles'], 'right_elbow': slightly_shifted['angles']['right_elbow'] - 10.0}
+        tol_res = await context['evaluate_skeleton_alignment'](
+            ref_skel, {'person_count': 1, 'persons': [slightly_shifted]}, expected_people=1
+        )
+        assert tol_res.group_status['right_arm'] is True
+        assert tol_res.bone_status['6-8'] is True
+
+        # 2. Large mismatch (> 15 deg) + System-1 'no' marks right_arm False (red)
+        large_mismatch = make_person()
+        large_mismatch['angles'] = {**large_mismatch['angles'], 'right_elbow': 35.0}
+        res = await context['evaluate_skeleton_alignment'](
+            ref_skel, {'person_count': 1, 'persons': [large_mismatch]}, expected_people=1
+        )
         assert res.person_detected is True
         assert res.group_status['left_arm'] is True
         assert res.group_status['right_arm'] is False
         assert res.bone_status['5-7'] is True
         assert res.bone_status['6-8'] is False
         assert res.all_correct is False
+
+        # 3. Fewer people in live frame (1 vs 2 expected) still validates slot 0 green/red & slot 1 red
+        p_left = make_person()
+        p_left['center_x'] = 0.3
+        p_right = make_person()
+        p_right['center_x'] = 0.7
+        duo_ref = {'person_count': 2, 'persons': [p_left, p_right]}
+        duo_res = await context['evaluate_skeleton_alignment'](
+            duo_ref, {'person_count': 1, 'persons': [p_left]}, expected_people=2
+        )
+        assert duo_res.person_detected is True
+        assert len(duo_res.person_bone_status) == 2
+        assert duo_res.person_bone_status[0]['5-7'] is True
+        assert duo_res.person_bone_status[1]['5-7'] is False
 
         empty_res = await context['evaluate_skeleton_alignment'](ref_skel, {'person_count': 0, 'persons': []}, expected_people=1)
         assert empty_res.person_detected is False

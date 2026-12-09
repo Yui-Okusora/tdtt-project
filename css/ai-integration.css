@@ -697,3 +697,17 @@
 .px-skeleton-dot.is-red {
   background: #ef4444;
 }
+
+.px-camera-aux-spacer {
+  width: 46px;
+  height: 46px;
+  flex: none;
+}
+
+.px-camera-viewport {
+  touch-action: pan-y;
+}
+
+.px-camera-viewport:has(#liveVideo) {
+  touch-action: none;
+}

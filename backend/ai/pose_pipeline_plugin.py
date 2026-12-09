@@ -22,10 +22,13 @@ from pydantic import BaseModel
 
 from backend.ai.yolo_pose_service import (
     BONE_GROUPS,
+    evaluate_group_angle_deltas,
     extract_skeleton_from_bytes,
     map_group_status_to_bones,
+    match_live_to_reference_persons,
     summarize_skeleton_comparison,
     visible_bone_groups,
+    visible_bone_groups_for_person,
 )
 
 
@@ -79,7 +82,8 @@ class PosePipelineConfig:
     yolo_pose_model: str = os.getenv("YOLO_POSE_MODEL", "yolo11n-pose.pt")
     yolo_pose_device: str = os.getenv("YOLO_POSE_DEVICE", "cpu")
     skeleton_validate_model: str = os.getenv("SKELETON_VALIDATE_MODEL") or os.getenv("SYS1_MODEL", "d1-omni-2b")
-    skeleton_choice_min_prob: float = float(os.getenv("SKELETON_CHOICE_MIN_PROB", "0.55"))
+    skeleton_choice_min_prob: float = float(os.getenv("SKELETON_CHOICE_MIN_PROB", "0.45"))
+    skeleton_angle_tolerance_deg: float = float(os.getenv("SKELETON_ANGLE_TOLERANCE_DEG", "15.0"))
 
 
 config = PosePipelineConfig()
@@ -171,6 +175,7 @@ class SkeletonValidateResponse(BaseModel):
     detected_people: int = 0
     group_status: dict[str, bool]
     bone_status: dict[str, bool]
+    person_bone_status: list[dict[str, bool]] = []
     all_correct: bool
     raw_answers: dict[str, Any]
     timings_sec: dict[str, float]
@@ -1704,105 +1709,97 @@ async def evaluate_skeleton_alignment(
     live_skeleton: dict[str, Any],
     expected_people: int | None = None,
 ) -> SkeletonValidateResponse:
-    """Uses System-1 (/v1/systemone) on two YOLO skeletons to judge per-limb correctness."""
+    """Uses System-1 (/v1/systemone) + tolerant angle bounds on two YOLO skeletons."""
     t_total = time.perf_counter()
     ref_persons = reference_skeleton.get("persons") or []
     live_persons = live_skeleton.get("persons") or []
 
     if not live_persons or not ref_persons:
         group_status = {grp: False for grp in BONE_GROUPS}
+        empty_bones = map_group_status_to_bones(group_status)
         return SkeletonValidateResponse(
             person_detected=bool(live_persons),
             expected_people=expected_people,
             detected_people=len(live_persons),
             group_status=group_status,
-            bone_status=map_group_status_to_bones(group_status),
+            bone_status=empty_bones,
+            person_bone_status=[dict(empty_bones) for _ in ref_persons],
             all_correct=False,
             raw_answers={},
             timings_sec={"total": round(time.perf_counter() - t_total, 3)},
         )
 
-    if expected_people is not None and len(live_persons) != expected_people:
-        group_status = {grp: False for grp in BONE_GROUPS}
-        return SkeletonValidateResponse(
-            person_detected=True,
-            expected_people=expected_people,
-            detected_people=len(live_persons),
-            group_status=group_status,
-            bone_status=map_group_status_to_bones(group_status),
-            all_correct=False,
-            raw_answers={"reason": "person_count_mismatch"},
-            timings_sec={"total": round(time.perf_counter() - t_total, 3)},
-        )
+    matched_pairs = match_live_to_reference_persons(ref_persons, live_persons)
+    matched_by_ref = {r_idx: l_idx for r_idx, l_idx in matched_pairs}
 
     t_prep = time.perf_counter()
     ref_img_b64, live_img_b64, summary_text = await asyncio.to_thread(
-        summarize_skeleton_comparison, reference_skeleton, live_skeleton
+        summarize_skeleton_comparison, reference_skeleton, live_skeleton, matched_pairs
     )
     prep_sec = round(time.perf_counter() - t_prep, 3)
 
-    ref_vis = visible_bone_groups(reference_skeleton)
-    live_vis = visible_bone_groups(live_skeleton)
+    tolerance_note = (
+        f"Allow generous tolerance (+/-{int(round(config.skeleton_angle_tolerance_deg))} degrees natural angle difference "
+        "and standing distance/scale variation). Answer 'no' ONLY when the limb orientation or bend is clearly wrong. "
+        "Do NOT fail just because fewer people are currently standing in frame."
+    )
 
     questions = {
         "head_torso_ok": {
             "type": "choice",
             "instructions": (
-                f"{summary_text}\n"
-                "Compare ONLY the head, neck, shoulders, and torso tilt (cyan segments) between Image 2 (live) and Image 1 (reference). "
-                "Does the live head/torso posture match the reference pose closely enough?"
+                f"{summary_text}\n{tolerance_note}\n"
+                "Compare the head, shoulders, and torso tilt (cyan segments) for matched people in Image 2 vs Image 1."
             ),
             "criteria": {
-                "yes": "Head tilt, shoulder angle, and torso lean closely match Image 1",
-                "no": "Head or torso lean/orientation differs noticeably from Image 1",
+                "yes": "Head/torso posture roughly matches Image 1 within ~10-15 deg tolerance",
+                "no": "Head or torso orientation clearly differs from Image 1",
             },
         },
         "left_arm_ok": {
             "type": "choice",
             "instructions": (
-                f"{summary_text}\n"
-                "Compare ONLY the LEFT arm (blue segments: shoulder-elbow-wrist) in Image 2 against Image 1. "
-                "Are the left upper arm elevation and elbow bend aligned with Image 1?"
+                f"{summary_text}\n{tolerance_note}\n"
+                "Compare ONLY the LEFT arm (blue segments: shoulder-elbow-wrist) for matched people in Image 2 vs Image 1."
             ),
             "criteria": {
-                "yes": "Left arm angle and bend match Image 1 well",
-                "no": "Left arm position or elbow bend differs from Image 1",
+                "yes": "Left arm direction and bend roughly match Image 1 within tolerance",
+                "no": "Left arm direction or elbow bend clearly differs from Image 1",
             },
         },
         "right_arm_ok": {
             "type": "choice",
             "instructions": (
-                f"{summary_text}\n"
-                "Compare ONLY the RIGHT arm (orange segments: shoulder-elbow-wrist) in Image 2 against Image 1. "
-                "Are the right upper arm elevation and elbow bend aligned with Image 1?"
+                f"{summary_text}\n{tolerance_note}\n"
+                "Compare ONLY the RIGHT arm (orange segments: shoulder-elbow-wrist) for matched people in Image 2 vs Image 1."
             ),
             "criteria": {
-                "yes": "Right arm angle and bend match Image 1 well",
-                "no": "Right arm position or elbow bend differs from Image 1",
+                "yes": "Right arm direction and bend roughly match Image 1 within tolerance",
+                "no": "Right arm direction or elbow bend clearly differs from Image 1",
             },
         },
         "left_leg_ok": {
             "type": "choice",
             "instructions": (
-                f"{summary_text}\n"
-                "Compare ONLY the LEFT leg (purple segments: hip-knee-ankle) in Image 2 against Image 1. "
-                "If legs are not shown in Image 1, answer yes; otherwise check whether the left leg stance matches Image 1."
+                f"{summary_text}\n{tolerance_note}\n"
+                "Compare ONLY the LEFT leg (purple segments: hip-knee-ankle) for matched people in Image 2 vs Image 1. "
+                "If legs are not shown in Image 1, answer yes."
             ),
             "criteria": {
-                "yes": "Left leg stance/bend matches Image 1 (or legs not part of Image 1 framing)",
-                "no": "Left leg position or knee bend differs from Image 1",
+                "yes": "Left leg stance/bend roughly matches Image 1 (or legs not shown in Image 1)",
+                "no": "Left leg position or knee bend clearly differs from Image 1",
             },
         },
         "right_leg_ok": {
             "type": "choice",
             "instructions": (
-                f"{summary_text}\n"
-                "Compare ONLY the RIGHT leg (yellow segments: hip-knee-ankle) in Image 2 against Image 1. "
-                "If legs are not shown in Image 1, answer yes; otherwise check whether the right leg stance matches Image 1."
+                f"{summary_text}\n{tolerance_note}\n"
+                "Compare ONLY the RIGHT leg (yellow segments: hip-knee-ankle) for matched people in Image 2 vs Image 1. "
+                "If legs are not shown in Image 1, answer yes."
             ),
             "criteria": {
-                "yes": "Right leg stance/bend matches Image 1 (or legs not part of Image 1 framing)",
-                "no": "Right leg position or knee bend differs from Image 1",
+                "yes": "Right leg stance/bend roughly matches Image 1 (or legs not shown in Image 1)",
+                "no": "Right leg position or knee bend clearly differs from Image 1",
             },
         },
     }
@@ -1833,22 +1830,41 @@ async def evaluate_skeleton_alignment(
 
     answers = res.json().get("answers") or {}
     min_prob = config.skeleton_choice_min_prob
+    tol_deg = config.skeleton_angle_tolerance_deg
 
-    group_status: dict[str, bool] = {}
-    for grp in BONE_GROUPS:
-        if not ref_vis.get(grp, False):
-            # Group is not in the reference framing (e.g. half-body preview has no legs).
-            group_status[grp] = True
-            continue
-        if not live_vis.get(grp, False):
-            group_status[grp] = False
-            continue
-        group_status[grp] = _choice_matches(
-            answers.get(f"{grp}_ok"),
-            expected="yes",
-            min_prob=min_prob,
-        )
+    model_group_ok = {
+        grp: _choice_matches(answers.get(f"{grp}_ok"), expected="yes", min_prob=min_prob)
+        for grp in BONE_GROUPS
+    }
 
+    person_group_statuses: list[dict[str, bool]] = []
+    person_bone_status: list[dict[str, bool]] = []
+    for r_idx, ref_person in enumerate(ref_persons):
+        l_idx = matched_by_ref.get(r_idx)
+        if l_idx is None:
+            p_status = {grp: False for grp in BONE_GROUPS}
+        else:
+            live_person = live_persons[l_idx]
+            ref_vis = visible_bone_groups_for_person(ref_person)
+            live_vis = visible_bone_groups_for_person(live_person)
+            deltas = evaluate_group_angle_deltas(ref_person, live_person)
+            p_status = {}
+            for grp in BONE_GROUPS:
+                if not ref_vis.get(grp, False):
+                    p_status[grp] = True
+                elif not live_vis.get(grp, False):
+                    p_status[grp] = False
+                elif deltas.get(grp) is not None and float(deltas[grp]) <= tol_deg:
+                    p_status[grp] = True
+                else:
+                    p_status[grp] = model_group_ok[grp]
+        person_group_statuses.append(p_status)
+        person_bone_status.append(map_group_status_to_bones(p_status))
+
+    group_status = {
+        grp: all(p[grp] for p in person_group_statuses)
+        for grp in BONE_GROUPS
+    }
     bone_status = map_group_status_to_bones(group_status)
     all_correct = all(group_status.values())
 
@@ -1858,6 +1874,7 @@ async def evaluate_skeleton_alignment(
         detected_people=len(live_persons),
         group_status=group_status,
         bone_status=bone_status,
+        person_bone_status=person_bone_status,
         all_correct=all_correct,
         raw_answers=answers,
         timings_sec={

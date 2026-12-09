@@ -74,16 +74,12 @@ test(
 state.poseId = "duo-side";
 state.camera.stream = {};
 test(
-  "camera: 4 timer presets",
-  (CameraScreen().match(/data-action="set-timer"/g) || []).length === 4,
-);
-test(
-  "camera: grid toggle",
-  CameraScreen().includes('data-action="toggle-grid"'),
-);
-test(
-  "camera: pose opacity slider",
-  CameraScreen().includes('id="poseOpacity"'),
+  "camera: removed timer, grid, opacity slider, zoom slider, and upload button",
+  !CameraScreen().includes('data-action="set-timer"') &&
+    !CameraScreen().includes('data-action="toggle-grid"') &&
+    !CameraScreen().includes('id="poseOpacity"') &&
+    !CameraScreen().includes('id="zoomCamera"') &&
+    !CameraScreen().includes('data-action="open-file"'),
 );
 test(
   "camera: small pose reference card",
@@ -91,9 +87,11 @@ test(
     !CameraScreen().includes("px-guide-svg"),
 );
 test(
-  "camera: capture, flip, realtime skeleton toggle, and file fallback",
-  ["capture-photo", "flip-camera", "open-file", "toggle-realtime-pose"].every((a) =>
+  "camera: capture, camera-rotate flip, pose toggle, and realtime skeleton toggle",
+  ["capture-photo", "flip-camera", "toggle-pose-overlay", "toggle-realtime-pose"].every((a) =>
     CameraScreen().includes(`data-action="${a}"`),
-  ) && CameraScreen().includes('id="poseSkeletonCanvas"'),
+  ) &&
+    CameraScreen().includes('data-tabler-name="camera-rotate"') &&
+    CameraScreen().includes('id="poseSkeletonCanvas"'),
 );
 console.log(`PASS: ${checks.length} component checks`);
