@@ -176,6 +176,7 @@ class SkeletonValidateResponse(BaseModel):
     group_status: dict[str, bool]
     bone_status: dict[str, bool]
     person_bone_status: list[dict[str, bool]] = []
+    live_person_bone_status: list[dict[str, bool]] = []
     all_correct: bool
     raw_answers: dict[str, Any]
     timings_sec: dict[str, float]
@@ -1724,6 +1725,7 @@ async def evaluate_skeleton_alignment(
             group_status=group_status,
             bone_status=empty_bones,
             person_bone_status=[dict(empty_bones) for _ in ref_persons],
+            live_person_bone_status=[dict(empty_bones) for _ in live_persons],
             all_correct=False,
             raw_answers={},
             timings_sec={"total": round(time.perf_counter() - t_total, 3)},
@@ -1839,6 +1841,7 @@ async def evaluate_skeleton_alignment(
 
     person_group_statuses: list[dict[str, bool]] = []
     person_bone_status: list[dict[str, bool]] = []
+    live_bone_by_idx: dict[int, dict[str, bool]] = {}
     for r_idx, ref_person in enumerate(ref_persons):
         l_idx = matched_by_ref.get(r_idx)
         if l_idx is None:
@@ -1859,7 +1862,16 @@ async def evaluate_skeleton_alignment(
                 else:
                     p_status[grp] = model_group_ok[grp]
         person_group_statuses.append(p_status)
-        person_bone_status.append(map_group_status_to_bones(p_status))
+        mapped_bones = map_group_status_to_bones(p_status)
+        person_bone_status.append(mapped_bones)
+        if l_idx is not None:
+            live_bone_by_idx[l_idx] = mapped_bones
+
+    default_false_bones = map_group_status_to_bones({grp: False for grp in BONE_GROUPS})
+    live_person_bone_status = [
+        live_bone_by_idx.get(l_idx, dict(default_false_bones))
+        for l_idx in range(len(live_persons))
+    ]
 
     group_status = {
         grp: all(p[grp] for p in person_group_statuses)
@@ -1875,6 +1887,7 @@ async def evaluate_skeleton_alignment(
         group_status=group_status,
         bone_status=bone_status,
         person_bone_status=person_bone_status,
+        live_person_bone_status=live_person_bone_status,
         all_correct=all_correct,
         raw_answers=answers,
         timings_sec={

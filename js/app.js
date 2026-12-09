@@ -55,6 +55,7 @@ import {
   startRealtimePoseCheck,
   stopRealtimePoseCheck,
   ensureReferenceSkeleton,
+  renderReferenceSkeletonThumb,
 } from "./services/pose-realtime.js";
 import {
   loginAccount,
@@ -119,8 +120,21 @@ function render() {
   document.body.classList.toggle("px-in-camera", state.page === "capture");
   decorateIcons(main);
   ensureLoadingVideosPlay(main);
-  if (state.page === "capture") attachLiveCamera();
-  else stopRealtimePoseCheck();
+  if (state.page === "capture") {
+    const pose = currentPose();
+    if (
+      pose &&
+      !state.camera.skeletonPreparing &&
+      state.camera.realtimeCheckEnabled &&
+      !state.capturedPhoto &&
+      state.poseSkeletonByPose?.[pose.id]
+    ) {
+      renderReferenceSkeletonThumb(state.poseSkeletonByPose[pose.id]);
+    }
+    attachLiveCamera();
+  } else {
+    stopRealtimePoseCheck();
+  }
   if (state.page === "poses") initPoseCarousel();
 }
 function syncRealtimePoseCheck() {
@@ -247,6 +261,10 @@ function navigate(page, { pushHistory = true } = {}) {
   }
   if (state.page === "capture" && page !== "capture") {
     cancelUXCountdown();
+    stopThinkingTextCycle("skeleton");
+    skeletonPrepareController?.abort();
+    skeletonPrepareController = null;
+    state.camera.skeletonPreparing = false;
     stopRealtimePoseCheck();
     stopCamera();
   }
@@ -967,10 +985,29 @@ function showLocalPoseExample(id) {
   if (detail) showModal(detail, "v9-pose-modal");
 }
 
-function selectPose(id) {
+const SKELETON_THINKING_MESSAGES = [
+  "Đang nhận diện tư thế từ ảnh xem trước…",
+  "Đang trích xuất khung xương chuẩn bằng YOLO…",
+  "Đang chuẩn bị khung xương mẫu trước khi vào camera…",
+];
+let skeletonPrepareController = null;
+
+function cancelSkeletonPrepare() {
+  stopThinkingTextCycle("skeleton");
+  skeletonPrepareController?.abort();
+  skeletonPrepareController = null;
+  state.camera.skeletonPreparing = false;
+  navigate("poses");
+}
+
+async function selectPose(id) {
   const pose = poseList().find((p) => p.id === id);
   if (!pose) return;
   closeModal();
+  stopThinkingTextCycle("skeleton");
+  skeletonPrepareController?.abort();
+  skeletonPrepareController = null;
+
   state.poseId = id;
   state.previewImage = state.aiPreviewByPose?.[id] || pose.previewUrl || null;
   state.capturedPhoto = null;
@@ -980,11 +1017,50 @@ function selectPose(id) {
   state.camera.showPoseOverlay = true;
   state.retakeNotes = [];
   state.retakeTitle = "";
-  persistSession({ syncMedia: true });
-  if (state.camera.realtimeCheckEnabled && state.previewImage) {
-    void ensureReferenceSkeleton(id, state.previewImage, state.people).catch(() => {});
+
+  const needsSkeleton =
+    state.camera.realtimeCheckEnabled &&
+    Boolean(state.previewImage) &&
+    !state.poseSkeletonByPose?.[id];
+
+  if (!needsSkeleton) {
+    state.camera.skeletonPreparing = false;
+    persistSession({ syncMedia: true });
+    navigate("capture");
+    return;
   }
+
+  const ctrl = new AbortController();
+  skeletonPrepareController = ctrl;
+  state.camera.skeletonPreparing = true;
+  persistSession({ syncMedia: true });
   navigate("capture");
+  startThinkingTextCycle("skeleton", "#skeletonThinkingText", SKELETON_THINKING_MESSAGES);
+
+  try {
+    await ensureReferenceSkeleton(id, state.previewImage, state.people, {
+      signal: ctrl.signal,
+    });
+    if (skeletonPrepareController !== ctrl || ctrl.signal.aborted) return;
+  } catch (error) {
+    if (
+      skeletonPrepareController !== ctrl ||
+      error?.name === "AbortError" ||
+      ctrl.signal.aborted
+    ) {
+      return;
+    }
+    console.warn("Pre-camera YOLO skeleton extraction failed:", error);
+    toast("Chưa tạo được khung xương mẫu trước, sẽ thử lại khi mở camera.");
+  } finally {
+    if (skeletonPrepareController === ctrl) {
+      stopThinkingTextCycle("skeleton");
+      skeletonPrepareController = null;
+      state.camera.skeletonPreparing = false;
+      persistSession({ syncMedia: true });
+      if (state.page === "capture") render();
+    }
+  }
 }
 
 // 5b) Stage 3: Post-Capture Similarity Check (d1-omni-2b Preview/Pose vs. Captured Photo)
@@ -1254,6 +1330,9 @@ main.addEventListener("click", async (event) => {
     case "cancel-suggestions":
       cancelSuggestions();
       break;
+    case "cancel-skeleton-prepare":
+      cancelSkeletonPrepare();
+      break;
     case "carousel-prev":
       moveCarousel(-1);
       break;
@@ -1348,7 +1427,7 @@ main.addEventListener("click", async (event) => {
       showLocalPoseExample(button.dataset.id);
       break;
     case "select-pose":
-      selectPose(button.dataset.id);
+      await selectPose(button.dataset.id);
       break;
     case "back-home":
       navigate("home");
@@ -1511,7 +1590,7 @@ $("#modalRoot").addEventListener("click", async (event) => {
       takeInputPhoto();
       break;
     case "select-pose":
-      selectPose(button.dataset.id);
+      await selectPose(button.dataset.id);
       break;
     case "download-album":
       downloadAlbum(button.dataset.id);

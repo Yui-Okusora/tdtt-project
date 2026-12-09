@@ -1,13 +1,13 @@
 /**
- * Realtime camera pose alignment (CPU YOLO11n-pose + System-1 validate).
- * Renders the fixed reference skeleton from the chosen AI preview (contain-fitted, never cropped)
- * while hiding the user's live skeleton. Each reference bone turns green when matched or red when misaligned.
+ * Realtime camera pose tracking (CPU YOLO11n-pose + System-1 validate).
+ * - Renders the user's realtime live skeleton directly on #poseSkeletonCanvas (green=aligned, red=misaligned).
+ * - Renders the fixed pose reference skeleton in crisp white inside the corner #refSkeletonCanvas box.
  */
 import { state } from "../state.js";
 import { extractPoseSkeleton, validatePoseSkeleton } from "./ai.js";
 
 const MIN_KP_CONF = 0.25;
-const TRACK_INTERVAL_MS = 220;
+const TRACK_INTERVAL_MS = 200;
 const VALIDATE_INTERVAL_MS = 1000;
 const FRAME_MAX_EDGE = 384;
 
@@ -46,10 +46,15 @@ function clearCanvas(canvas) {
   if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
 }
 
-/**
- * Computes normalized bounding box of all visible reference keypoints and maps points
- * inside the canvas using `contain` scaling with safe top/bottom margins.
- */
+function mapCoverPoint(nx, ny, videoW, videoH, canvasW, canvasH) {
+  const scale = Math.max(canvasW / Math.max(1, videoW), canvasH / Math.max(1, videoH));
+  const drawnW = videoW * scale;
+  const drawnH = videoH * scale;
+  const offsetX = (canvasW - drawnW) / 2;
+  const offsetY = (canvasH - drawnH) / 2;
+  return [nx * drawnW + offsetX, ny * drawnH + offsetY];
+}
+
 function buildContainProjector(refSkeleton, canvasW, canvasH) {
   const persons = refSkeleton?.persons || [];
   const visiblePts = [];
@@ -60,12 +65,9 @@ function buildContainProjector(refSkeleton, canvasW, canvasH) {
       }
     }
   }
-  const padX = canvasW * 0.08;
-  const padTop = canvasH * 0.14;
-  const padBottom = canvasH * 0.18;
-  const boxW = Math.max(1, canvasW - padX * 2);
-  const boxH = Math.max(1, canvasH - padTop - padBottom);
-
+  const pad = Math.min(canvasW, canvasH) * 0.12;
+  const boxW = Math.max(1, canvasW - pad * 2);
+  const boxH = Math.max(1, canvasH - pad * 2);
   const imgW = Math.max(1, Number(refSkeleton?.image_width) || 3);
   const imgH = Math.max(1, Number(refSkeleton?.image_height) || 4);
 
@@ -73,8 +75,8 @@ function buildContainProjector(refSkeleton, canvasW, canvasH) {
     const scale = Math.min(boxW / imgW, boxH / imgH);
     const drawnW = imgW * scale;
     const drawnH = imgH * scale;
-    const ox = padX + (boxW - drawnW) / 2;
-    const oy = padTop + (boxH - drawnH) / 2;
+    const ox = pad + (boxW - drawnW) / 2;
+    const oy = pad + (boxH - drawnH) / 2;
     return (nx, ny) => [ox + nx * drawnW, oy + ny * drawnH];
   }
 
@@ -85,13 +87,13 @@ function buildContainProjector(refSkeleton, canvasW, canvasH) {
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
   }
-  const spanW = Math.max((maxX - minX) * imgW, imgW * 0.18);
-  const spanH = Math.max((maxY - minY) * imgH, imgH * 0.25);
+  const spanW = Math.max((maxX - minX) * imgW, imgW * 0.16);
+  const spanH = Math.max((maxY - minY) * imgH, imgH * 0.22);
   const scale = Math.min(boxW / spanW, boxH / spanH);
   const drawnW = spanW * scale;
   const drawnH = spanH * scale;
-  const ox = padX + (boxW - drawnW) / 2;
-  const oy = padTop + (boxH - drawnH) / 2;
+  const ox = pad + (boxW - drawnW) / 2;
+  const oy = pad + (boxH - drawnH) / 2;
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
 
@@ -101,11 +103,71 @@ function buildContainProjector(refSkeleton, canvasW, canvasH) {
   ];
 }
 
-function drawReferenceSkeletonOverlay(canvas, refSkeleton, liveSkeleton, validation) {
+/**
+ * Draws the fixed white pose reference skeleton inside the corner #refSkeletonCanvas box.
+ */
+export function renderReferenceSkeletonThumb(refSkeleton) {
+  if (typeof document === "undefined") return;
+  const canvas = document.querySelector("#refSkeletonCanvas");
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
-  const targetW = Math.max(1, Math.round(rect.width || canvas.clientWidth || 640));
-  const targetH = Math.max(1, Math.round(rect.height || canvas.clientHeight || 480));
+  const targetW = Math.max(1, Math.round(rect.width || canvas.clientWidth || 140));
+  const targetH = Math.max(1, Math.round(rect.height || canvas.clientHeight || 186));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.clearRect(0, 0, targetW, targetH);
+
+  const persons = refSkeleton?.persons;
+  if (!Array.isArray(persons) || !persons.length) return;
+  const bones =
+    Array.isArray(refSkeleton.bones) && refSkeleton.bones.length
+      ? refSkeleton.bones
+      : DEFAULT_BONES;
+  const project = buildContainProjector(refSkeleton, targetW, targetH);
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const person of persons) {
+    const kps = person.keypoints;
+    if (!Array.isArray(kps) || kps.length < 17) continue;
+    for (const bone of bones) {
+      const kpA = kps[bone.from];
+      const kpB = kps[bone.to];
+      if (!kpA || !kpB || kpA[2] < MIN_KP_CONF || kpB[2] < MIN_KP_CONF) continue;
+      const [x1, y1] = project(kpA[0], kpA[1]);
+      const [x2, y2] = project(kpB[0], kpB[1]);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+    for (const kp of kps) {
+      if (!kp || kp[2] < MIN_KP_CONF) continue;
+      const [px, py] = project(kp[0], kp[1]);
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws the user's realtime skeleton directly onto #poseSkeletonCanvas with green/red bones.
+ */
+function drawLiveUserSkeleton(canvas, video, liveSkeleton, validation) {
+  if (!canvas || !video || !video.videoWidth || !video.videoHeight) return;
+  const rect = canvas.getBoundingClientRect();
+  const targetW = Math.max(1, Math.round(rect.width || canvas.clientWidth || video.clientWidth || 640));
+  const targetH = Math.max(1, Math.round(rect.height || canvas.clientHeight || video.clientHeight || 480));
   if (canvas.width !== targetW || canvas.height !== targetH) {
     canvas.width = targetW;
     canvas.height = targetH;
@@ -115,17 +177,15 @@ function drawReferenceSkeletonOverlay(canvas, refSkeleton, liveSkeleton, validat
   if (!ctx) return;
   ctx.clearRect(0, 0, targetW, targetH);
 
-  const persons = refSkeleton?.persons;
+  const persons = liveSkeleton?.persons;
   if (!Array.isArray(persons) || !persons.length) return;
 
   const bones =
-    Array.isArray(refSkeleton.bones) && refSkeleton.bones.length
-      ? refSkeleton.bones
+    Array.isArray(liveSkeleton.bones) && liveSkeleton.bones.length
+      ? liveSkeleton.bones
       : DEFAULT_BONES;
-  const project = buildContainProjector(refSkeleton, targetW, targetH);
-  const noLivePerson = liveSkeleton && liveSkeleton.person_count === 0;
-  const personStatuses = Array.isArray(validation?.person_bone_status)
-    ? validation.person_bone_status
+  const liveStatuses = Array.isArray(validation?.live_person_bone_status)
+    ? validation.live_person_bone_status
     : null;
   const fallbackBoneStatus = validation?.bone_status || null;
 
@@ -136,7 +196,7 @@ function drawReferenceSkeletonOverlay(canvas, refSkeleton, liveSkeleton, validat
   persons.forEach((person, pIdx) => {
     const kps = person.keypoints;
     if (!Array.isArray(kps) || kps.length < 17) return;
-    const boneStatus = personStatuses?.[pIdx] || fallbackBoneStatus;
+    const boneStatus = liveStatuses?.[pIdx] || fallbackBoneStatus;
     const hasVerdict =
       boneStatus && typeof boneStatus === "object" && Object.keys(boneStatus).length > 0;
 
@@ -145,27 +205,25 @@ function drawReferenceSkeletonOverlay(canvas, refSkeleton, liveSkeleton, validat
       const kpB = kps[bone.to];
       if (!kpA || !kpB || kpA[2] < MIN_KP_CONF || kpB[2] < MIN_KP_CONF) continue;
 
-      const [x1, y1] = project(kpA[0], kpA[1]);
-      const [x2, y2] = project(kpB[0], kpB[1]);
+      const [x1, y1] = mapCoverPoint(kpA[0], kpA[1], video.videoWidth, video.videoHeight, targetW, targetH);
+      const [x2, y2] = mapCoverPoint(kpB[0], kpB[1], video.videoWidth, video.videoHeight, targetW, targetH);
 
-      let stroke = "rgba(255, 255, 255, 0.78)";
-      if (noLivePerson) {
-        stroke = "#ef4444";
-      } else if (hasVerdict) {
-        const isOk = boneStatus[bone.id];
-        if (isOk === true) stroke = "#22c55e";
-        else if (isOk === false) stroke = "#ef4444";
-      }
+      const isOk = hasVerdict ? boneStatus[bone.id] : null;
+      const stroke = isOk === true
+        ? "#22c55e"
+        : isOk === false
+          ? "#ef4444"
+          : "rgba(255, 255, 255, 0.85)";
 
-      ctx.strokeStyle = "rgba(15, 12, 18, 0.6)";
-      ctx.lineWidth = 8;
+      ctx.strokeStyle = "rgba(15, 12, 18, 0.55)";
+      ctx.lineWidth = 7;
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
       ctx.stroke();
 
       ctx.strokeStyle = stroke;
-      ctx.lineWidth = 4.5;
+      ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
@@ -174,12 +232,12 @@ function drawReferenceSkeletonOverlay(canvas, refSkeleton, liveSkeleton, validat
 
     for (const kp of kps) {
       if (!kp || kp[2] < MIN_KP_CONF) continue;
-      const [px, py] = project(kp[0], kp[1]);
+      const [px, py] = mapCoverPoint(kp[0], kp[1], video.videoWidth, video.videoHeight, targetW, targetH);
       ctx.fillStyle = "#ffffff";
       ctx.strokeStyle = "rgba(15, 12, 18, 0.75)";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+      ctx.arc(px, py, 4, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
@@ -213,7 +271,7 @@ async function captureVideoFrameBlob(video, mirror) {
   );
 }
 
-function updateStatusBanner(statusEl, { loading, refSkeleton, liveSkeleton, validation, error }) {
+function updateStatusBanner(statusEl, { loading, liveSkeleton, validation, error }) {
   if (!statusEl) return;
   if (!state.camera.realtimeCheckEnabled) {
     statusEl.hidden = true;
@@ -230,13 +288,8 @@ function updateStatusBanner(statusEl, { loading, refSkeleton, liveSkeleton, vali
     statusEl.textContent = error;
     return;
   }
-  if (!refSkeleton || !refSkeleton.person_count) {
-    statusEl.textContent = "Đứng vào khung hình để kiểm tra dáng";
-    return;
-  }
   if (!liveSkeleton || !liveSkeleton.person_count) {
-    statusEl.classList.add("is-adjust");
-    statusEl.textContent = "Đứng khớp vào khung xương mẫu trên màn hình";
+    statusEl.textContent = "Đứng vào khung hình để kiểm tra dáng";
     return;
   }
   if (validation?.all_correct) {
@@ -244,12 +297,12 @@ function updateStatusBanner(statusEl, { loading, refSkeleton, liveSkeleton, vali
     statusEl.innerHTML = `<span class="px-skeleton-dot is-green"></span><span>Tư thế khớp chuẩn! Sẵn sàng chụp</span>`;
     return;
   }
-  if (validation && validation.bone_status) {
+  if (validation && (validation.live_person_bone_status || validation.bone_status)) {
     statusEl.classList.add("is-adjust");
-    statusEl.innerHTML = `<span class="px-skeleton-dot is-green"></span><span>Đúng</span><span class="px-skeleton-dot is-red"></span><span>Chỉnh theo khung xương mẫu</span>`;
+    statusEl.innerHTML = `<span class="px-skeleton-dot is-green"></span><span>Đúng</span><span class="px-skeleton-dot is-red"></span><span>Chỉnh theo khung trắng</span>`;
     return;
   }
-  statusEl.textContent = "Đứng theo khung xương mẫu trên màn hình";
+  statusEl.textContent = "Đang theo dõi khung xương…";
 }
 
 export async function ensureReferenceSkeleton(poseId, previewImage, peopleCount, { signal, onLoadingChange } = {}) {
@@ -287,7 +340,7 @@ export async function ensureReferenceSkeleton(poseId, previewImage, peopleCount,
   }
 }
 
-export function stopRealtimePoseCheck() {
+export function stopRealtimePoseCheck({ keepRefThumb = false } = {}) {
   if (activeSession) {
     activeSession.stopped = true;
     activeSession.controller.abort();
@@ -301,13 +354,16 @@ export function stopRealtimePoseCheck() {
   state.camera.skeletonLoading = false;
   if (typeof document !== "undefined") {
     clearCanvas(document.querySelector("#poseSkeletonCanvas"));
+    if (!keepRefThumb) {
+      clearCanvas(document.querySelector("#refSkeletonCanvas"));
+    }
     const statusEl = document.querySelector("#skeletonStatusBadge");
     if (statusEl) statusEl.hidden = true;
   }
 }
 
 export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
-  stopRealtimePoseCheck();
+  stopRealtimePoseCheck({ keepRefThumb: true });
   if (
     !state.camera.realtimeCheckEnabled ||
     !state.camera.stream ||
@@ -340,15 +396,17 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
 
   const refreshOverlay = () => {
     if (session.stopped) return;
-    drawReferenceSkeletonOverlay(
+    if (session.refSkeleton) {
+      renderReferenceSkeletonThumb(session.refSkeleton);
+    }
+    drawLiveUserSkeleton(
       getCanvas(),
-      session.refSkeleton,
+      getVideo(),
       session.liveSkeleton,
       session.validation,
     );
     updateStatusBanner(getStatusEl(), {
       loading: state.camera.skeletonLoading,
-      refSkeleton: session.refSkeleton,
       liveSkeleton: session.liveSkeleton,
       validation: session.validation,
       error: session.error,
@@ -398,7 +456,7 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
         }
       } catch (err) {
         if (!session.stopped && err?.name !== "AbortError") {
-          // Keep showing reference skeleton even if System-1 validate is busy
+          // Keep showing live skeleton even if System-1 validate is busy
         }
       } finally {
         session.validateInFlight = false;

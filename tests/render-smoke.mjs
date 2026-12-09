@@ -87,11 +87,30 @@ test(
     !CameraScreen().includes("px-guide-svg"),
 );
 test(
-  "camera: capture, camera-rotate flip, pose toggle, and realtime skeleton toggle",
-  ["capture-photo", "flip-camera", "toggle-pose-overlay", "toggle-realtime-pose"].every((a) =>
-    CameraScreen().includes(`data-action="${a}"`),
-  ) &&
-    CameraScreen().includes('data-tabler-name="camera-rotate"') &&
-    CameraScreen().includes('id="poseSkeletonCanvas"'),
+  "camera: capture, camera-rotate flip, pose toggle, realtime skeleton toggle, corner ref skeleton, and status below tools",
+  (() => {
+    const camHtml = CameraScreen();
+    const toolsIdx = camHtml.indexOf('class="px-camera-tools"');
+    const badgeIdx = camHtml.indexOf('id="skeletonStatusBadge"');
+    return (
+      ["capture-photo", "flip-camera", "toggle-pose-overlay", "toggle-realtime-pose"].every((a) =>
+        camHtml.includes(`data-action="${a}"`),
+      ) &&
+      camHtml.includes('data-tabler-name="camera-rotate"') &&
+      camHtml.includes('id="poseSkeletonCanvas"') &&
+      camHtml.includes('id="refSkeletonCanvas"') &&
+      toolsIdx !== -1 &&
+      badgeIdx > toolsIdx
+    );
+  })(),
 );
+state.camera.skeletonPreparing = true;
+test(
+  "camera: skeletonPreparing renders loading video screen with cancel button",
+  CameraScreen().includes("px-camera-preparing") &&
+    CameraScreen().includes('id="skeletonThinkingText"') &&
+    CameraScreen().includes('data-action="cancel-skeleton-prepare"') &&
+    CameraScreen().includes("px-loading-video"),
+);
+state.camera.skeletonPreparing = false;
 console.log(`PASS: ${checks.length} component checks`);

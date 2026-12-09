@@ -53,6 +53,7 @@ export const state = {
     overlayOpacity: 0.95,
     realtimeCheckEnabled: true,
     skeletonLoading: false,
+    skeletonPreparing: false,
     grid: false,
     timer: 0,
     capturing: false,
