@@ -430,3 +430,81 @@ def map_group_status_to_bones(group_status: dict[str, bool]) -> dict[str, bool]:
     for a, b, grp in ALL_BONES:
         bone_status[f"{a}-{b}"] = bool(group_status.get(grp, False))
     return bone_status
+
+
+def compute_yolo_pose_score(
+    ref_skeleton: dict[str, Any],
+    cap_skeleton: dict[str, Any],
+    *,
+    tolerance_deg: float = 15.0,
+) -> tuple[float | None, dict[str, Any]]:
+    """Computes a smooth 0-100 geometric pose similarity score between two skeletons."""
+    ref_persons = ref_skeleton.get("persons") or []
+    cap_persons = cap_skeleton.get("persons") or []
+    if not ref_persons:
+        return None, {"reason": "no_reference_person"}
+    if not cap_persons:
+        return 0.0, {
+            "reason": "no_captured_person",
+            "ref_count": len(ref_persons),
+            "cap_count": 0,
+        }
+
+    matched_pairs = match_live_to_reference_persons(ref_persons, cap_persons)
+    matched_by_ref = {r_idx: l_idx for r_idx, l_idx in matched_pairs}
+    max_falloff = max(15.0, 75.0 - float(tolerance_deg))
+
+    all_scores: list[float] = []
+    per_person: list[dict[str, Any]] = []
+
+    for r_idx, ref_person in enumerate(ref_persons):
+        ref_vis = visible_bone_groups_for_person(ref_person)
+        visible_groups = [grp for grp, is_vis in ref_vis.items() if is_vis]
+        l_idx = matched_by_ref.get(r_idx)
+        person_groups: dict[str, dict[str, Any]] = {}
+
+        if l_idx is None:
+            for grp in visible_groups:
+                all_scores.append(0.0)
+                person_groups[grp] = {"score": 0.0, "delta_deg": None, "matched": False}
+            per_person.append({"ref_index": r_idx, "cap_index": None, "groups": person_groups})
+            continue
+
+        cap_person = cap_persons[l_idx]
+        cap_vis = visible_bone_groups_for_person(cap_person)
+        deltas = evaluate_group_angle_deltas(ref_person, cap_person)
+
+        for grp in visible_groups:
+            if not cap_vis.get(grp, False):
+                score = 0.0
+                delta = None
+            else:
+                delta = deltas.get(grp)
+                if delta is None:
+                    # Fallback whenkeypoints are visible but a 3-point angle lacks one joint.
+                    score = 70.0
+                elif float(delta) <= float(tolerance_deg):
+                    score = 100.0
+                else:
+                    excess = float(delta) - float(tolerance_deg)
+                    score = round(max(0.0, 100.0 * (1.0 - excess / max_falloff)), 1)
+            all_scores.append(score)
+            person_groups[grp] = {
+                "score": score,
+                "delta_deg": delta,
+                "matched": True,
+            }
+
+        per_person.append({"ref_index": r_idx, "cap_index": l_idx, "groups": person_groups})
+
+    if not all_scores:
+        return None, {"reason": "no_visible_reference_groups"}
+
+    final_score = round(sum(all_scores) / len(all_scores), 1)
+    return final_score, {
+        "ref_count": len(ref_persons),
+        "cap_count": len(cap_persons),
+        "matched_pairs": len(matched_pairs),
+        "tolerance_deg": float(tolerance_deg),
+        "per_person": per_person,
+    }
