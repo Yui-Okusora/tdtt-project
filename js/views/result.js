@@ -36,10 +36,10 @@ function renderSimilaritySection(pose) {
         ${PortraitOutlineLoader({ className: "px-portrait-loader-similarity", label: "AI đang đối chiếu độ tương đồng ảnh" })}
         <div class="px-similarity-loading-copy">
           <div class="px-similarity-head">
-            <strong class="px-similarity-loading-title"><span class="px-ai-pulse-dot" aria-hidden="true"></span>AI đang chấm điểm độ khớp tư thế…</strong>
-            <span class="mini-badge px-ai-badge-pulse">SYSTEM-1</span>
+            <strong class="px-similarity-loading-title"><span class="px-ai-pulse-dot" aria-hidden="true"></span>AI đang chấm điểm &amp; tạo gợi ý đặt tay chân…</strong>
+            <span class="mini-badge px-ai-badge-pulse">SYSTEM-1 + VLM</span>
           </div>
-          <p>Đang đối chiếu tư thế tay chân, góc máy và bối cảnh với ảnh mẫu.</p>
+          <p>Đang đối chiếu ảnh chụp với ảnh mẫu để chấm điểm và đề xuất cách tạo dáng.</p>
         </div>
       </div>
       <div class="px-ai-shimmer-track" aria-hidden="true"><span></span></div>

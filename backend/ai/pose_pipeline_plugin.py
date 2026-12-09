@@ -157,6 +157,8 @@ class CaptureSimilarityResponse(BaseModel):
     subject_count_match: bool = True
     gate_reason: str | None = None
     reference_mode: str = "composite"
+    coaching_title: str | None = None
+    coaching_tips: list[str] = []
     raw_answers: dict[str, Any]
     timings_sec: dict[str, float]
 
@@ -1112,6 +1114,95 @@ def _choice_matches(
     return True
 
 
+def _parse_coaching_json(content: str) -> tuple[str | None, list[str]]:
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (content or "").strip(), flags=re.IGNORECASE)
+    match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+    if not match:
+        return None, []
+    try:
+        data = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None, []
+    if not isinstance(data, dict):
+        return None, []
+    raw_title = data.get("title")
+    title = str(raw_title).strip() if isinstance(raw_title, str) and raw_title.strip() else None
+    raw_tips = data.get("tips")
+    tips: list[str] = []
+    if isinstance(raw_tips, list):
+        for item in raw_tips:
+            text = str(item).strip() if item is not None else ""
+            if text:
+                tips.append(text)
+    return title, tips[:5]
+
+
+async def generate_similarity_coaching_vlm(
+    client: httpx.AsyncClient,
+    preview_bytes: bytes,
+    captured_bytes: bytes,
+    *,
+    score_pct: float,
+    passed: bool,
+    pose_pct: float,
+    framing_pct: float,
+    has_person: bool,
+    subject_count_match: bool,
+    expected_people: int | None,
+    mode: str,
+) -> tuple[str | None, list[str]]:
+    """Uses VLM_MODEL from env to generate specific Vietnamese pose adjustment tips."""
+    await ensure_model_ready(client, config.vlm_model)
+    vlm_prev_b64, vlm_cap_b64 = await asyncio.to_thread(
+        _prepare_vlm_images, preview_bytes, captured_bytes
+    )
+    img1_desc = (
+        "Image 1 (target pose template)"
+        if mode == "pose_template"
+        else "Image 1 (reference AI preview showing the target pose)"
+    )
+    people_note = f"Expected people count: {expected_people}. " if expected_people is not None else ""
+    status_note = (
+        f"Measured System-1 score: {score_pct}% (passed={passed}, pose={pose_pct}%, framing={framing_pct}%, "
+        f"has_person={has_person}, subject_count_match={subject_count_match}). {people_note}"
+    )
+    prompt = (
+        "Bạn là huấn luyện viên tạo dáng chụp ảnh chuyên nghiệp. "
+        "Hãy quan sát kỹ Image 1 (tư thế mẫu) và Image 2 (ảnh người dùng vừa chụp) để đưa ra đề xuất điều chỉnh dáng chụp bằng tiếng Việt tự nhiên, cụ thể theo đúng những gì nhìn thấy trong hai ảnh.\n"
+        f"Thông tin chấm điểm tham khảo: {status_note}\n"
+        "Trả về DUY NHẤT JSON hợp lệ với 2 khóa:\n"
+        '- "title": chuỗi tiêu đề ngắn bằng tiếng Việt cho mục Gợi ý điều chỉnh.\n'
+        '- "tips": mảng gồm 2 đến 4 câu hướng dẫn cụ thể bằng tiếng Việt, chỉ rõ:\n'
+        "  1) Cách đặt hai tay & bàn tay (tay trái/tay phải nên nâng cao hay hạ xuống, gập khuỷu tay, đặt lên hông/túi quần/cằm/đạo cụ như thế nào so với Image 1).\n"
+        "  2) Cách đặt hai chân & dáng đứng/ngồi (chân nào bước lên/sang ngang, co đầu gối hay duỗi thẳng, xoay hông/vai hướng nào).\n"
+        "  3) Hướng nghiêng đầu, ánh mắt hoặc khoảng cách/góc camera (nếu chưa khớp Image 1).\n"
+        "Nếu Image 2 không có người hoặc sai số người, hãy nêu rõ những gì thấy trong Image 2 và hướng dẫn mọi người đứng vào vị trí phù hợp.\n"
+        "Không bịa chi tiết không có trong ảnh; không trả về markdown hay giải thích ngoài JSON."
+    )
+    payload = {
+        "model": config.vlm_model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "text", "text": f"{img1_desc}:"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{vlm_prev_b64}"}},
+                    {"type": "text", "text": "Image 2 (user captured photograph):"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{vlm_cap_b64}"}},
+                ],
+            }
+        ],
+        "response_format": {"type": "json_object"},
+        "chat_template_kwargs": {"enable_thinking": False},
+        "max_tokens": 512,
+    }
+    res = await client.post(f"{config.router_url}/v1/chat/completions", json=payload, timeout=180.0)
+    _raise_with_detail(res, "vlm_similarity_coaching")
+    content = res.json()["choices"][0]["message"]["content"]
+    return _parse_coaching_json(content)
+
+
 async def evaluate_capture_similarity(
     preview_bytes: bytes,
     captured_bytes: bytes,
@@ -1313,6 +1404,27 @@ async def evaluate_capture_similarity(
         if not passed and weighted_score >= config.similarity_pass_threshold:
             gate_reason = "pose_below_minimum"
 
+    t_vlm = time.perf_counter()
+    coaching_title: str | None = None
+    coaching_tips: list[str] = []
+    try:
+        coaching_title, coaching_tips = await generate_similarity_coaching_vlm(
+            client,
+            preview_bytes,
+            captured_bytes,
+            score_pct=weighted_score,
+            passed=passed,
+            pose_pct=pose_pct,
+            framing_pct=framing_pct,
+            has_person=has_person,
+            subject_count_match=subject_count_match,
+            expected_people=expected_people,
+            mode=mode,
+        )
+    except Exception as exc:
+        print(f"[PosePlugin Warn] VLM similarity coaching skipped ({exc})", flush=True)
+    vlm_coaching_sec = round(time.perf_counter() - t_vlm, 3)
+
     return CaptureSimilarityResponse(
         similarity_score=weighted_score,
         passed=passed,
@@ -1327,11 +1439,14 @@ async def evaluate_capture_similarity(
         subject_count_match=subject_count_match,
         gate_reason=gate_reason,
         reference_mode=mode,
+        coaching_title=coaching_title,
+        coaching_tips=coaching_tips,
         raw_answers=answers,
         timings_sec={
             "preprocess": preprocess_sec,
             "preload_wait": model_ready_wait_sec,
             "inference": inference_sec,
+            "vlm_coaching": vlm_coaching_sec,
             "retried_at_smaller_size": int(retried_at_smaller_size),
             "image_edge_used": config.similarity_retry_edge if retried_at_smaller_size else config.similarity_max_edge,
             "total": round(time.perf_counter() - t_total, 3),
@@ -1708,7 +1823,7 @@ async def stage3_similarity_endpoint(
 
     return await _run_benchmarked_stage(
         "stage3_similarity",
-        {"sys1": config.sys1_model},
+        {"sys1": config.sys1_model, "vlm": config.vlm_model},
         {"expected_people": expected_people, "reference_mode": reference_mode},
         _run,
     )

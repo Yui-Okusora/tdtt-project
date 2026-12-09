@@ -125,6 +125,11 @@ async function startTestServers() {
             scene_and_background: 80.0,
             overall_visual_match: 87.0,
           },
+          coaching_title: "Gợi ý điều chỉnh từ VLM",
+          coaching_tips: [
+            "Đưa tay phải nhẹ lên gần vai và gập khuỷu tay khoảng 90 độ.",
+            "Bước chân trái lên trước nửa bước để dáng đứng tự nhiên hơn.",
+          ],
           raw_answers: {},
           timings_sec: { total: 0.25 },
         }),
@@ -333,6 +338,8 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
   const resultHtml = renderResult();
   assert.match(resultHtml, /84\.5%/);
   assert.match(resultHtml, /Đạt chuẩn/);
+  assert.match(resultHtml, /Gợi ý điều chỉnh từ VLM/);
+  assert.match(resultHtml, /gập khuỷu tay khoảng 90 độ/);
   assert.match(resultHtml, /<div class="px-similarity-meters" hidden/);
 
   // System-1 422 validation alert rendering in wizard
