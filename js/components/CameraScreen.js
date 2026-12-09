@@ -50,14 +50,6 @@ export function CameraScreen() {
      : `<div class="px-camera-empty">${iconMarkup("camera")}<strong>${camera.requesting ? "Đang khởi động camera…" : "Sẵn sàng ghi lại khoảnh khắc"}</strong><p>${camera.requesting ? "Hãy cấp quyền truy cập nếu trình duyệt yêu cầu." : "Đặt điện thoại ổn định, mở camera để bắt đầu."}</p></div>`
    }
    ${
-     camera.realtimeCheckEnabled && !photo ?
-       `<aside class="px-ref-skeleton-note" aria-label="Khung xương mẫu cố định của tư thế">
-     <div class="px-ref-skeleton-head"><span>SKELETON MẪU</span></div>
-     <div class="px-ref-skeleton-box"><canvas id="refSkeletonCanvas" aria-hidden="true"></canvas></div>
-   </aside>`
-     : ""
-   }
-   ${
      camera.showPoseOverlay && !photo ?
        `<aside class="px-pose-note" aria-label="Ảnh mẫu tư thế đang chọn">
      <div class="px-pose-note-head"><span>${hasAiComposite ? "AI PREVIEW" : "POSE MẪU"}</span><button type="button" class="px-pose-note-close" data-action="toggle-pose-overlay" data-no-icon="true" aria-label="Ẩn ảnh mẫu" title="Ẩn ảnh mẫu">×</button></div>
@@ -73,11 +65,7 @@ export function CameraScreen() {
      </header>
      ${
        live && !photo ?
-         `<div class="px-camera-tools">
-        <button type="button" class="px-tool-pill ${camera.showPoseOverlay ? "is-active" : ""}" data-action="toggle-pose-overlay" aria-pressed="${camera.showPoseOverlay}">${camera.showPoseOverlay ? "Ẩn pose" : "Hiện pose"}</button>
-        <button type="button" class="px-tool-pill ${camera.realtimeCheckEnabled ? "is-active" : ""}" data-action="toggle-realtime-pose" aria-pressed="${camera.realtimeCheckEnabled}">Skeleton ${camera.realtimeCheckEnabled ? "Bật" : "Tắt"}</button>
-      </div>
-      ${camera.realtimeCheckEnabled ? `<div id="skeletonStatusBadge" class="px-camera-skeleton-status" role="status" aria-live="polite">${camera.skeletonLoading ? `<span class="px-ai-pulse-dot" aria-hidden="true"></span><span>Đang trích xuất khung xương mẫu…</span>` : "Đứng vào khung hình để kiểm tra dáng"}</div>` : ""}`
+         `<div id="skeletonStatusBadge" class="px-camera-skeleton-status" role="status" aria-live="polite">${camera.skeletonLoading ? `<span class="px-ai-pulse-dot" aria-hidden="true"></span><span>Đang trích xuất khung xương mẫu…</span>` : "Đứng vào khung hình để kiểm tra dáng"}</div>`
        : ""
      }
      <div class="px-camera-spacer"></div>
@@ -87,7 +75,7 @@ export function CameraScreen() {
         photo ?
           `<button type="button" class="px-camera-secondary" data-action="retake-camera">Chụp lại</button><button type="button" class="px-camera-approve" data-action="go-results">Xem kết quả ${iconMarkup("arrow-badge-right")}</button>`
         : `
-       <span class="px-camera-aux-spacer" aria-hidden="true"></span>
+       <button type="button" class="px-camera-aux ${camera.showPoseOverlay ? "is-active" : ""}" data-action="toggle-pose-overlay" data-no-icon="true" aria-pressed="${camera.showPoseOverlay}" aria-label="${camera.showPoseOverlay ? "Ẩn pose mẫu" : "Hiện pose mẫu"}" title="${camera.showPoseOverlay ? "Ẩn pose mẫu" : "Hiện pose mẫu"}">${iconMarkup(camera.showPoseOverlay ? "graph-off" : "image-in-picture")}</button>
        ${live ? `<button type="button" class="px-shutter px-shutter-tabler" data-action="capture-photo" aria-label="Chụp ảnh" title="Chụp ảnh">${iconMarkup("camera")}</button>` : `<button type="button" class="px-camera-start" data-action="open-camera" ${camera.requesting ? "disabled" : ""}>${iconMarkup("camera")}${camera.requesting ? "Đang mở…" : "Mở camera"}</button>`}
        <button type="button" class="px-camera-aux" data-action="flip-camera" data-no-icon="true" aria-label="Đổi camera trước/sau" title="Đổi camera trước/sau" ${live ? "" : "disabled"}>${iconMarkup("camera-rotate")}</button>`
       }

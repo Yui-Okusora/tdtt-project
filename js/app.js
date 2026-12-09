@@ -55,7 +55,6 @@ import {
   startRealtimePoseCheck,
   stopRealtimePoseCheck,
   ensureReferenceSkeleton,
-  renderReferenceSkeletonThumb,
 } from "./services/pose-realtime.js";
 import {
   loginAccount,
@@ -121,16 +120,6 @@ function render() {
   decorateIcons(main);
   ensureLoadingVideosPlay(main);
   if (state.page === "capture") {
-    const pose = currentPose();
-    if (
-      pose &&
-      !state.camera.skeletonPreparing &&
-      state.camera.realtimeCheckEnabled &&
-      !state.capturedPhoto &&
-      state.poseSkeletonByPose?.[pose.id]
-    ) {
-      renderReferenceSkeletonThumb(state.poseSkeletonByPose[pose.id]);
-    }
     attachLiveCamera();
   } else {
     stopRealtimePoseCheck();
@@ -146,7 +135,6 @@ function syncRealtimePoseCheck() {
     state.page === "capture" &&
     state.camera.stream &&
     !state.capturedPhoto &&
-    state.camera.realtimeCheckEnabled &&
     pose &&
     refImg
   ) {
@@ -1019,7 +1007,6 @@ async function selectPose(id) {
   state.retakeTitle = "";
 
   const needsSkeleton =
-    state.camera.realtimeCheckEnabled &&
     Boolean(state.previewImage) &&
     !state.poseSkeletonByPose?.[id];
 
@@ -1454,13 +1441,6 @@ main.addEventListener("click", async (event) => {
       break;
     case "toggle-pose-overlay":
       state.camera.showPoseOverlay = !state.camera.showPoseOverlay;
-      render();
-      break;
-    case "toggle-realtime-pose":
-      state.camera.realtimeCheckEnabled = !state.camera.realtimeCheckEnabled;
-      if (!state.camera.realtimeCheckEnabled) {
-        stopRealtimePoseCheck();
-      }
       render();
       break;
     case "set-result-tab":

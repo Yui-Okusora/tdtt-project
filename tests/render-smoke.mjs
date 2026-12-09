@@ -87,20 +87,21 @@ test(
     !CameraScreen().includes("px-guide-svg"),
 );
 test(
-  "camera: capture, camera-rotate flip, pose toggle, realtime skeleton toggle, corner ref skeleton, and status below tools",
+  "camera: capture, camera-rotate flip, pose toggle in bottom bar, static skeleton canvas, and status badge (no corner ref or skeleton toggle)",
   (() => {
     const camHtml = CameraScreen();
-    const toolsIdx = camHtml.indexOf('class="px-camera-tools"');
-    const badgeIdx = camHtml.indexOf('id="skeletonStatusBadge"');
+    const bottomIdx = camHtml.indexOf('class="px-camera-bottom"');
+    const bottomHtml = bottomIdx !== -1 ? camHtml.slice(bottomIdx) : "";
     return (
-      ["capture-photo", "flip-camera", "toggle-pose-overlay", "toggle-realtime-pose"].every((a) =>
-        camHtml.includes(`data-action="${a}"`),
+      ["capture-photo", "flip-camera", "toggle-pose-overlay"].every((a) =>
+        bottomHtml.includes(`data-action="${a}"`),
       ) &&
+      !camHtml.includes('data-action="toggle-realtime-pose"') &&
+      !camHtml.includes('class="px-camera-tools"') &&
+      !camHtml.includes('id="refSkeletonCanvas"') &&
       camHtml.includes('data-tabler-name="camera-rotate"') &&
       camHtml.includes('id="poseSkeletonCanvas"') &&
-      camHtml.includes('id="refSkeletonCanvas"') &&
-      toolsIdx !== -1 &&
-      badgeIdx > toolsIdx
+      camHtml.includes('id="skeletonStatusBadge"')
     );
   })(),
 );

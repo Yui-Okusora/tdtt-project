@@ -27,7 +27,7 @@ WANTED = {
     'ensure_benchmark_table', '_timings_sec_to_ms', 'record_ai_benchmark',
     '_run_benchmarked_stage', 'get_benchmarks_endpoint',
     'validate_upload_endpoint', '_parse_coaching_json', 'generate_similarity_coaching_vlm',
-    'evaluate_capture_similarity',
+    '_compute_hybrid_yolo_similarity', 'evaluate_capture_similarity',
     'SimilarityBreakdown', 'CaptureSimilarityResponse', 'ImageValidationResponse',
     'PoseSkeletonResponse', 'SkeletonValidateResponse',
     'evaluate_skeleton_alignment',
@@ -43,7 +43,9 @@ _sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.ai.yolo_pose_service import (
     BONE_GROUPS,
     compute_pose_angles,
+    compute_yolo_pose_score,
     evaluate_group_angle_deltas,
+    extract_skeleton_from_bytes,
     map_group_status_to_bones,
     match_live_to_reference_persons,
     summarize_skeleton_comparison,
@@ -59,7 +61,9 @@ context = {
     'BaseModel': BaseModel, 'Any': __import__('typing').Any,
     'Vector': lambda v: v,
     'BONE_GROUPS': BONE_GROUPS,
+    'compute_yolo_pose_score': compute_yolo_pose_score,
     'evaluate_group_angle_deltas': evaluate_group_angle_deltas,
+    'extract_skeleton_from_bytes': extract_skeleton_from_bytes,
     'map_group_status_to_bones': map_group_status_to_bones,
     'match_live_to_reference_persons': match_live_to_reference_persons,
     'summarize_skeleton_comparison': summarize_skeleton_comparison,
@@ -207,6 +211,8 @@ async def test_validation():
 async def test_similarity_retry_and_model_readiness():
     event = asyncio.Event()
     ready_models = []
+    orig_hybrid = context['_compute_hybrid_yolo_similarity']
+    context['_compute_hybrid_yolo_similarity'] = lambda p, c, e: (None, {'reason': 'yolo_unavailable'})
     class Client:
         def __init__(self): self.calls=[]
         async def post(self, url, json, timeout):
@@ -220,6 +226,9 @@ async def test_similarity_retry_and_model_readiness():
                         }
                     }]
                 })
+            # System-1 similarity must ask ONLY pure-pose + person gates
+            q_keys = set(json['questions'].keys())
+            assert q_keys == {'has_person_in_captured', 'subject_count_match', 'pose_alignment', 'pose_details'}, q_keys
             if len(self.calls) == 1:
                 check_image_sizes(json, 512, 85)
                 return Response(422, {'error': 'input (42028 tokens) is too large to process; increase physical batch size'})
@@ -227,7 +236,8 @@ async def test_similarity_retry_and_model_readiness():
             answers = {
                 'has_person_in_captured': {'choice': 'yes', 'probabilities': {'yes': 0.95, 'no': 0.05}},
                 'subject_count_match': {'choice': 'yes', 'probabilities': {'yes': 0.92, 'no': 0.08}},
-                **{field: {'score': 2.8} for field in ['pose_alignment','framing_and_angle','scene_and_background','overall_visual_match']},
+                'pose_alignment': {'score': 2.8},
+                'pose_details': {'score': 2.8},
             }
             return Response(200, {'answers': answers})
     client = Client()
@@ -242,20 +252,23 @@ async def test_similarity_retry_and_model_readiness():
     def raise_with_detail(res, where):
         if res.is_error: raise HTTPException(status_code=502, detail=res.text)
     context['_raise_with_detail'] = raise_with_detail
-    task=asyncio.create_task(context['evaluate_capture_similarity'](make_image(), make_image()))
-    await asyncio.sleep(0.03)
-    assert len(client.calls) == 0, 'Similarity started before model preload completed'
-    event.set()
-    result=await task
-    assert len(client.calls) == 3
-    assert ready_models == ['d1-2b', context['config'].vlm_model]
-    assert result.timings_sec['retried_at_smaller_size'] == 1.0
-    assert result.timings_sec['image_edge_used'] == 256.0
-    assert result.passed is True
-    assert result.threshold == 78.0
-    assert result.coaching_title == 'Gợi ý điều chỉnh từ VLM'
-    assert result.coaching_tips == ['Nâng khuỷu tay trái lên ngang vai.', 'Bước chân phải lên trước một nửa bàn chân.']
-    print('PASS Stage-3: waits for requested model, 512px q85 first, 256px q85 retry, and VLM_MODEL coaching')
+    try:
+        task=asyncio.create_task(context['evaluate_capture_similarity'](make_image(), make_image()))
+        await asyncio.sleep(0.03)
+        assert len(client.calls) == 0, 'Similarity started before model preload completed'
+        event.set()
+        result=await task
+        assert len(client.calls) == 3
+        assert ready_models == ['d1-2b', context['config'].vlm_model]
+        assert result.timings_sec['retried_at_smaller_size'] == 1.0
+        assert result.timings_sec['image_edge_used'] == 256.0
+        assert result.passed is True
+        assert result.threshold == 78.0
+        assert result.coaching_title == 'Gợi ý điều chỉnh từ VLM'
+        assert result.coaching_tips == ['Nâng khuỷu tay trái lên ngang vai.', 'Bước chân phải lên trước một nửa bàn chân.']
+        print('PASS Stage-3: pure-pose System-1 questions, 512px->256px retry, and VLM_MODEL coaching')
+    finally:
+        context['_compute_hybrid_yolo_similarity'] = orig_hybrid
 
 
 async def test_similarity_gates():
@@ -263,6 +276,7 @@ async def test_similarity_gates():
         return 0.0
     context['ensure_model_ready'] = ready
     context['_raise_with_detail'] = lambda res, where: None
+    orig_hybrid = context['_compute_hybrid_yolo_similarity']
 
     class StaticClient:
         def __init__(self, answers):
@@ -275,96 +289,103 @@ async def test_similarity_gates():
             return Response(200, {'answers': self.answers})
 
     evaluate = context['evaluate_capture_similarity']
+    try:
+        context['_compute_hybrid_yolo_similarity'] = lambda p, c, e: (None, {'reason': 'yolo_unavailable'})
 
-    # 1. Empty background (no person), even if model gives ~73% raw scores
-    context['get_http_client'] = lambda: StaticClient({
-        'has_person_in_captured': {'choice': 'no', 'probabilities': {'yes': 0.1, 'no': 0.9}},
-        'subject_count_match': {'choice': 'no', 'probabilities': {'yes': 0.1, 'no': 0.9}},
-        'pose_alignment': {'score': 2.2},
-        'framing_and_angle': {'score': 2.2},
-        'scene_and_background': {'score': 2.3},
-        'overall_visual_match': {'score': 2.3},
-    })
-    res_empty = await evaluate(make_image(), make_image(), expected_people=1)
-    assert res_empty.has_person is False
-    assert res_empty.passed is False
-    assert res_empty.gate_reason == 'no_person_detected'
-    assert res_empty.breakdown.pose_alignment == 0.0
-    assert res_empty.breakdown.framing_and_angle == 0.0
-    assert res_empty.breakdown.overall_visual_match == 0.0
-    assert res_empty.similarity_score <= 10.0
+        # 1. Empty background (no person), even if model gives raw scores
+        context['get_http_client'] = lambda: StaticClient({
+            'has_person_in_captured': {'choice': 'no', 'probabilities': {'yes': 0.1, 'no': 0.9}},
+            'subject_count_match': {'choice': 'no', 'probabilities': {'yes': 0.1, 'no': 0.9}},
+            'pose_alignment': {'score': 2.2},
+            'pose_details': {'score': 2.2},
+        })
+        res_empty = await evaluate(make_image(), make_image(), expected_people=1)
+        assert res_empty.has_person is False
+        assert res_empty.passed is False
+        assert res_empty.gate_reason == 'no_person_detected'
+        assert res_empty.breakdown.pose_alignment == 0.0
+        assert res_empty.similarity_score == 0.0
 
-    # 2. Low-confidence person detection must also fail closed
-    context['get_http_client'] = lambda: StaticClient({
-        'has_person_in_captured': {'choice': 'yes', 'probabilities': {'yes': 0.55, 'no': 0.45}},
-        'subject_count_match': {'choice': 'yes', 'probabilities': {'yes': 0.8, 'no': 0.2}},
-        'pose_alignment': {'score': 2.5},
-        'framing_and_angle': {'score': 2.5},
-        'scene_and_background': {'score': 2.5},
-        'overall_visual_match': {'score': 2.5},
-    })
-    res_uncertain = await evaluate(make_image(), make_image())
-    assert res_uncertain.has_person is False
-    assert res_uncertain.passed is False
-    assert res_uncertain.gate_reason == 'no_person_detected'
+        # 2. Low-confidence person detection must also fail closed
+        context['get_http_client'] = lambda: StaticClient({
+            'has_person_in_captured': {'choice': 'yes', 'probabilities': {'yes': 0.55, 'no': 0.45}},
+            'subject_count_match': {'choice': 'yes', 'probabilities': {'yes': 0.8, 'no': 0.2}},
+            'pose_alignment': {'score': 2.5},
+            'pose_details': {'score': 2.5},
+        })
+        res_uncertain = await evaluate(make_image(), make_image())
+        assert res_uncertain.has_person is False
+        assert res_uncertain.passed is False
+        assert res_uncertain.gate_reason == 'no_person_detected'
 
-    # 3. Wrong person count must cap pose & total score, while >= 0.50 yes passes
-    context['get_http_client'] = lambda: StaticClient({
-        'has_person_in_captured': {'choice': 'yes', 'probabilities': {'yes': 0.95, 'no': 0.05}},
-        'subject_count_match': {'choice': 'yes', 'probabilities': {'yes': 0.55, 'no': 0.45}},
-        'pose_alignment': {'score': 2.8},
-        'framing_and_angle': {'score': 2.8},
-        'scene_and_background': {'score': 2.8},
-        'overall_visual_match': {'score': 2.8},
-    })
-    res_count_ok = await evaluate(make_image(), make_image(), expected_people=2)
-    assert res_count_ok.subject_count_match is True
-    assert res_count_ok.passed is True
+        # 3. Wrong person count must cap pose & total score, while >= 0.50 yes passes
+        context['get_http_client'] = lambda: StaticClient({
+            'has_person_in_captured': {'choice': 'yes', 'probabilities': {'yes': 0.95, 'no': 0.05}},
+            'subject_count_match': {'choice': 'yes', 'probabilities': {'yes': 0.55, 'no': 0.45}},
+            'pose_alignment': {'score': 2.8},
+            'pose_details': {'score': 2.8},
+        })
+        res_count_ok = await evaluate(make_image(), make_image(), expected_people=2)
+        assert res_count_ok.subject_count_match is True
+        assert res_count_ok.passed is True
 
-    context['get_http_client'] = lambda: StaticClient({
-        'has_person_in_captured': {'choice': 'yes', 'probabilities': {'yes': 0.95, 'no': 0.05}},
-        'subject_count_match': {'choice': 'no', 'probabilities': {'yes': 0.2, 'no': 0.8}},
-        'pose_alignment': {'score': 2.8},
-        'framing_and_angle': {'score': 2.8},
-        'scene_and_background': {'score': 2.8},
-        'overall_visual_match': {'score': 2.8},
-    })
-    res_count = await evaluate(make_image(), make_image(), expected_people=2)
-    assert res_count.has_person is True
-    assert res_count.subject_count_match is False
-    assert res_count.passed is False
-    assert res_count.gate_reason == 'subject_count_mismatch'
-    assert res_count.breakdown.pose_alignment <= 35.0
-    assert res_count.similarity_score <= 45.0
+        context['get_http_client'] = lambda: StaticClient({
+            'has_person_in_captured': {'choice': 'yes', 'probabilities': {'yes': 0.95, 'no': 0.05}},
+            'subject_count_match': {'choice': 'no', 'probabilities': {'yes': 0.2, 'no': 0.8}},
+            'pose_alignment': {'score': 2.8},
+            'pose_details': {'score': 2.8},
+        })
+        res_count = await evaluate(make_image(), make_image(), expected_people=2)
+        assert res_count.has_person is True
+        assert res_count.subject_count_match is False
+        assert res_count.passed is False
+        assert res_count.gate_reason == 'subject_count_mismatch'
+        assert res_count.breakdown.pose_alignment <= 35.0
+        assert res_count.similarity_score <= 45.0
 
-    # 4. Total >= 78% but pose_alignment < 70% must fail with pose_below_minimum
-    context['get_http_client'] = lambda: StaticClient({
-        'has_person_in_captured': {'choice': 'yes'},
-        'subject_count_match': {'choice': 'yes'},
-        'pose_alignment': {'score': 1.8},      # 60.0%
-        'framing_and_angle': {'score': 3.0},   # 100.0%
-        'scene_and_background': {'score': 3.0},# 100.0%
-        'overall_visual_match': {'score': 3.0},# 100.0%
-    })
-    res_pose_floor = await evaluate(make_image(), make_image())
-    assert res_pose_floor.similarity_score == 78.0
-    assert res_pose_floor.passed is False
-    assert res_pose_floor.gate_reason == 'pose_below_minimum'
+        # 4. Hybrid weighting (50% YOLO + 50% System-1 Pure Pose)
+        context['_compute_hybrid_yolo_similarity'] = lambda p, c, e: (90.0, {'matched_pairs': 1})
+        context['get_http_client'] = lambda: StaticClient({
+            'has_person_in_captured': {'choice': 'yes'},
+            'subject_count_match': {'choice': 'yes'},
+            'pose_alignment': {'score': 2.4},  # 80.0%
+            'pose_details': {'score': 2.4},    # 80.0% -> sys1_pose = 80.0%
+        })
+        res_hybrid = await evaluate(make_image(), make_image(), expected_people=1)
+        assert res_hybrid.breakdown.yolo_pose == 90.0
+        assert res_hybrid.breakdown.sys1_pose == 80.0
+        assert res_hybrid.breakdown.pose_alignment == 85.0
+        assert res_hybrid.similarity_score == 85.0
+        assert res_hybrid.passed is True
 
-    # 5. pose_template mode ignores studio background mismatch
-    context['get_http_client'] = lambda: StaticClient({
-        'has_person_in_captured': {'choice': 'yes'},
-        'subject_count_match': {'choice': 'yes'},
-        'pose_alignment': {'score': 2.7},      # 90.0%
-        'framing_and_angle': {'score': 2.55},  # 85.0%
-        'scene_and_background': {'score': 0.0},# 0.0%
-        'overall_visual_match': {'score': 2.4},# 80.0%
-    })
-    res_template = await evaluate(make_image(), make_image(), reference_mode='pose_template')
-    assert res_template.reference_mode == 'pose_template'
-    assert res_template.similarity_score == 87.8
-    assert res_template.passed is True
-    print('PASS Stage-3 gates: no_person_detected, subject_count_mismatch, pose_below_minimum, pose_template')
+        # 5. Hybrid >= 78% (e.g. YOLO 92%) but sys1_pose < 70% must fail with pose_below_minimum
+        context['_compute_hybrid_yolo_similarity'] = lambda p, c, e: (92.0, {'matched_pairs': 1})
+        context['get_http_client'] = lambda: StaticClient({
+            'has_person_in_captured': {'choice': 'yes'},
+            'subject_count_match': {'choice': 'yes'},
+            'pose_alignment': {'score': 1.8},  # 60.0%
+            'pose_details': {'score': 2.25},   # 75.0% -> sys1_pose = 65.2%
+        })
+        res_pose_floor = await evaluate(make_image(), make_image())
+        assert res_pose_floor.similarity_score == 78.6
+        assert res_pose_floor.passed is False
+        assert res_pose_floor.gate_reason == 'pose_below_minimum'
+
+        # 6. pose_template mode ignores studio backdrop cleanly
+        context['_compute_hybrid_yolo_similarity'] = lambda p, c, e: (None, {'reason': 'yolo_unavailable'})
+        context['get_http_client'] = lambda: StaticClient({
+            'has_person_in_captured': {'choice': 'yes'},
+            'subject_count_match': {'choice': 'yes'},
+            'pose_alignment': {'score': 2.7},  # 90.0%
+            'pose_details': {'score': 2.4},    # 80.0% -> 0.65*90 + 0.35*80 = 86.5
+        })
+        res_template = await evaluate(make_image(), make_image(), reference_mode='pose_template')
+        assert res_template.reference_mode == 'pose_template'
+        assert res_template.similarity_score == 86.5
+        assert res_template.passed is True
+        print('PASS Stage-3 gates: hybrid 50/50, no_person_detected, subject_count_mismatch, pose_below_minimum, pose_template')
+    finally:
+        context['_compute_hybrid_yolo_similarity'] = orig_hybrid
 
 
 def test_build_qwen_prompt():
@@ -669,9 +690,23 @@ async def test_yolo_skeleton_and_system1_validate():
         empty_res = await context['evaluate_skeleton_alignment'](ref_skel, {'person_count': 0, 'persons': []}, expected_people=1)
         assert empty_res.person_detected is False
         assert empty_res.all_correct is False
+
+        # 4. compute_yolo_pose_score unit checks
+        exact_score, _ = compute_yolo_pose_score(ref_skel, {'person_count': 1, 'persons': [make_person()]}, tolerance_deg=15.0)
+        assert exact_score == 100.0
+        tol_score, _ = compute_yolo_pose_score(ref_skel, {'person_count': 1, 'persons': [slightly_shifted]}, tolerance_deg=15.0)
+        assert tol_score == 100.0
+        half_off = make_person()
+        half_off['angles'] = {**half_off['angles'], 'right_elbow': half_off['angles']['right_elbow'] - 45.0}
+        graded_score, _ = compute_yolo_pose_score(ref_skel, {'person_count': 1, 'persons': [half_off]}, tolerance_deg=15.0)
+        assert graded_score == 90.0  # 4 groups at 100.0 + right_arm at 50.0 -> 450/5 = 90.0
+        zero_score, _ = compute_yolo_pose_score(ref_skel, {'person_count': 0, 'persons': []}, tolerance_deg=15.0)
+        assert zero_score == 0.0
+        none_score, _ = compute_yolo_pose_score({'person_count': 0, 'persons': []}, ref_skel)
+        assert none_score is None
     finally:
         context['ensure_model_ready'] = REAL_ENSURE_MODEL_READY
-    print('PASS YOLO skeleton geometry + System-1 per-bone validation')
+    print('PASS YOLO skeleton geometry + compute_yolo_pose_score + System-1 per-bone validation')
 
 
 if __name__ == '__main__':

@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from backend.ai.yolo_pose_service import (
     BONE_GROUPS,
+    compute_yolo_pose_score,
     evaluate_group_angle_deltas,
     extract_skeleton_from_bytes,
     map_group_status_to_bones,
@@ -143,9 +144,12 @@ class Stage2PreviewResponse(BaseModel):
 
 class SimilarityBreakdown(BaseModel):
     pose_alignment: float
-    framing_and_angle: float
-    scene_and_background: float
-    overall_visual_match: float
+    yolo_pose: float | None = None
+    sys1_pose: float | None = None
+    pose_details: float | None = None
+    framing_and_angle: float = 0.0
+    scene_and_background: float = 0.0
+    overall_visual_match: float = 0.0
 
 
 class CaptureSimilarityResponse(BaseModel):
@@ -1145,7 +1149,10 @@ async def generate_similarity_coaching_vlm(
     score_pct: float,
     passed: bool,
     pose_pct: float,
-    framing_pct: float,
+    pose_details_pct: float | None = None,
+    yolo_pose_pct: float | None = None,
+    sys1_pose_pct: float | None = None,
+    framing_pct: float = 0.0,
     has_person: bool,
     subject_count_match: bool,
     expected_people: int | None,
@@ -1162,20 +1169,26 @@ async def generate_similarity_coaching_vlm(
         else "Image 1 (reference AI preview showing the target pose)"
     )
     people_note = f"Expected people count: {expected_people}. " if expected_people is not None else ""
+    yolo_note = f"yolo_pose={yolo_pose_pct}%, " if yolo_pose_pct is not None else "yolo_pose=unavailable, "
+    sys1_note = (
+        f"sys1_pose={sys1_pose_pct}% (major_pose={pose_pct}%, pose_details={pose_details_pct}%), "
+        if sys1_pose_pct is not None
+        else f"major_pose={pose_pct}%, "
+    )
     status_note = (
-        f"Measured System-1 score: {score_pct}% (passed={passed}, pose={pose_pct}%, framing={framing_pct}%, "
+        f"Measured Hybrid Pose score: {score_pct}% (passed={passed}, {yolo_note}{sys1_note}"
         f"has_person={has_person}, subject_count_match={subject_count_match}). {people_note}"
     )
     prompt = (
         "Bạn là huấn luyện viên tạo dáng chụp ảnh chuyên nghiệp. "
-        "Hãy quan sát kỹ Image 1 (tư thế mẫu) và Image 2 (ảnh người dùng vừa chụp) để đưa ra đề xuất điều chỉnh dáng chụp bằng tiếng Việt tự nhiên, cụ thể theo đúng những gì nhìn thấy trong hai ảnh.\n"
+        "Hãy quan sát kỹ Image 1 (tư thế mẫu) và Image 2 (ảnh người dùng vừa chụp) để chấm nhận xét THUẦN VỀ TẠO DÁNG bằng tiếng Việt tự nhiên, cụ thể theo đúng những gì nhìn thấy trong hai ảnh (bỏ qua bối cảnh, ánh sáng hay trang phục).\n"
         f"Thông tin chấm điểm tham khảo: {status_note}\n"
         "Trả về DUY NHẤT JSON hợp lệ với 2 khóa:\n"
         '- "title": chuỗi tiêu đề ngắn bằng tiếng Việt cho mục Gợi ý điều chỉnh.\n'
         '- "tips": mảng gồm 2 đến 4 câu hướng dẫn cụ thể bằng tiếng Việt, chỉ rõ:\n'
-        "  1) Cách đặt hai tay & bàn tay (tay trái/tay phải nên nâng cao hay hạ xuống, gập khuỷu tay, đặt lên hông/túi quần/cằm/đạo cụ như thế nào so với Image 1).\n"
+        "  1) Cách đặt hai tay & bàn tay (tay trái/tay phải nên nâng cao hay hạ xuống, gập khuỷu tay, cử chỉ ngón tay, đặt lên hông/túi quần/cằm/đạo cụ như thế nào so với Image 1).\n"
         "  2) Cách đặt hai chân & dáng đứng/ngồi (chân nào bước lên/sang ngang, co đầu gối hay duỗi thẳng, xoay hông/vai hướng nào).\n"
-        "  3) Hướng nghiêng đầu, ánh mắt hoặc khoảng cách/góc camera (nếu chưa khớp Image 1).\n"
+        "  3) Hướng nghiêng đầu, hướng mặt & ánh mắt (đặc biệt giải thích rõ nếu điểm pose_details hoặc yolo_pose bị trừ).\n"
         "Nếu Image 2 không có người hoặc sai số người, hãy nêu rõ những gì thấy trong Image 2 và hướng dẫn mọi người đứng vào vị trí phù hợp.\n"
         "Không bịa chi tiết không có trong ảnh; không trả về markdown hay giải thích ngoài JSON."
     )
@@ -1203,13 +1216,39 @@ async def generate_similarity_coaching_vlm(
     return _parse_coaching_json(content)
 
 
+def _compute_hybrid_yolo_similarity(
+    preview_bytes: bytes,
+    captured_bytes: bytes,
+    expected_people: int | None,
+) -> tuple[float | None, dict[str, Any]]:
+    """Extracts CPU YOLO11n-pose skeletons for preview & capture and computes geometric score."""
+    max_ppl = max(1, min(4, int(expected_people or 4)))
+    ref_skel = extract_skeleton_from_bytes(
+        preview_bytes,
+        model_name=config.yolo_pose_model,
+        device=config.yolo_pose_device,
+        max_people=max_ppl,
+    )
+    cap_skel = extract_skeleton_from_bytes(
+        captured_bytes,
+        model_name=config.yolo_pose_model,
+        device=config.yolo_pose_device,
+        max_people=max_ppl,
+    )
+    return compute_yolo_pose_score(
+        ref_skel,
+        cap_skel,
+        tolerance_deg=config.skeleton_angle_tolerance_deg,
+    )
+
+
 async def evaluate_capture_similarity(
     preview_bytes: bytes,
     captured_bytes: bytes,
     expected_people: int | None = None,
     reference_mode: str = "composite",
 ) -> CaptureSimilarityResponse:
-    """Uses d1-2b (/v1/systemone) to score similarity between preview and captured photo."""
+    """Scores pose-only similarity (50% YOLO Pose + 50% System-1 Pure Pose) + VLM coaching."""
     if not preview_bytes or not captured_bytes:
         raise HTTPException(status_code=422, detail="Both preview_image and captured_image are required.")
 
@@ -1226,9 +1265,9 @@ async def evaluate_capture_similarity(
     preprocess_sec = round(time.perf_counter() - t0, 3)
 
     img1_label = (
-        "Image 1 (target pose template — focus on human posture and framing, ignore its studio background):"
+        "Image 1 (target pose template — compare ONLY human body pose, limb angles, head/gaze, and hand gestures; ignore its studio background):"
         if mode == "pose_template"
-        else "Image 1 (target AI preview composite showing the expected person and pose in the scene):"
+        else "Image 1 (target AI preview composite — compare ONLY human body pose, limb angles, head/gaze, and hand gestures; ignore background, lighting, clothing, and crop):"
     )
     if expected_people is not None:
         noun = "person" if expected_people == 1 else "people"
@@ -1287,58 +1326,48 @@ async def evaluate_capture_similarity(
             "pose_alignment": {
                 "type": "score",
                 "instructions": (
-                    "Compare ONLY human body posture, head angle, and arm/leg positions in Image 2 against Image 1. "
-                    "Ignore background similarity. If no person is visible in Image 2, you MUST score 0."
-                ),
-                "criteria": [
-                    "No person visible in Image 2, or completely different pose/posture",
-                    "Roughly similar stance but major limb or head differences",
-                    "Good pose match with minor arm, hand, or head angle differences",
-                    "Near-identical body posture, limb positions, and head orientation",
-                ],
-            },
-            "framing_and_angle": {
-                "type": "score",
-                "instructions": (
-                    "Rate how closely the camera angle, shot distance, and the PERSON'S placement and scale in frame in Image 2 match Image 1. "
+                    "Compare ONLY human body posture in Image 2 against Image 1: torso tilt, shoulder level, "
+                    "left/right arm placement & elbow bends, and leg/knee stance. "
+                    "Do NOT evaluate background, lighting, clothing, or shot framing/distance. "
                     "If no person is visible in Image 2, you MUST score 0."
                 ),
                 "criteria": [
-                    "No person visible in Image 2, or completely different framing/camera angle",
-                    "Noticeably different crop, scale, or subject position",
-                    "Similar framing and angle with minor offset",
-                    "Matching camera angle, shot framing, and subject placement",
+                    "No person visible in Image 2, or completely different body/limb pose",
+                    "Roughly similar stance but major arm, torso, or leg position differences",
+                    "Good body and limb alignment with minor arm or leg angle differences",
+                    "Near-identical torso, shoulder, arm, and leg posture",
                 ],
             },
-            "scene_and_background": {
+            "pose_details": {
                 "type": "score",
                 "instructions": (
-                    "Rate how closely the background environment, furniture interaction, and lighting in Image 2 match Image 1."
-                    if mode == "composite"
-                    else "Rate how well the lighting clarity and environment setup in Image 2 support the pose shown in Image 1 (do not penalize different studio backdrops)."
+                    "Compare ONLY fine pose details in Image 2 against Image 1: head tilt, face direction, "
+                    "eye gaze direction, hand/finger gestures (e.g. peace sign, chin rest, open palm, holding pose), "
+                    "and naturalness of poise. Ignore background, lighting, clothing, and camera framing completely. "
+                    "If no person is visible in Image 2, you MUST score 0."
                 ),
                 "criteria": [
-                    "Different location or background setting",
-                    "Same general area but noticeably different angle or lighting",
-                    "Matching location and prop interaction with minor lighting shift",
-                    "Virtually identical background, prop interaction, and lighting",
-                ],
-            },
-            "overall_visual_match": {
-                "type": "score",
-                "instructions": (
-                    "Rate the overall human-and-pose visual match between Image 2 and Image 1. "
-                    "A matching empty background without a person MUST score 0."
-                ),
-                "criteria": [
-                    "No person visible in Image 2, or very low overall similarity",
-                    "Low to moderate similarity",
-                    "Strong overall similarity with minor differences",
-                    "Extremely high overall similarity",
+                    "No person visible in Image 2, or completely different head direction and hand gestures",
+                    "Basic posture present, but head/gaze direction or hand gestures clearly differ",
+                    "Mostly matching head angle, gaze, and hand gestures with minor differences",
+                    "Near-identical head tilt, gaze direction, hand/finger gestures, and poise",
                 ],
             },
         },
     }
+
+    t_yolo = time.perf_counter()
+    yolo_pose_score: float | None = None
+    yolo_detail: dict[str, Any] = {}
+    try:
+        yolo_pose_score, yolo_detail = await asyncio.to_thread(
+            _compute_hybrid_yolo_similarity, preview_bytes, captured_bytes, expected_people
+        )
+    except RuntimeError as exc:
+        yolo_detail = {"reason": "yolo_unavailable", "message": str(exc)}
+    except Exception as exc:
+        yolo_detail = {"reason": "yolo_error", "message": str(exc)}
+    yolo_pose_sec = round(time.perf_counter() - t_yolo, 3)
 
     t0 = time.perf_counter()
     res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=180.0)
@@ -1355,7 +1384,7 @@ async def evaluate_capture_similarity(
     _raise_with_detail(res, "systemone_similarity")
     inference_sec = round(time.perf_counter() - t0, 3)
 
-    answers = res.json().get("answers", {})
+    answers = dict(res.json().get("answers", {}))
     has_person = _choice_matches(
         answers.get("has_person_in_captured"),
         expected="yes",
@@ -1367,42 +1396,42 @@ async def evaluate_capture_similarity(
         min_prob=config.similarity_count_min_prob,
     )
 
-    pose_pct = _extract_expected_pct(answers.get("pose_alignment"))
-    framing_pct = _extract_expected_pct(answers.get("framing_and_angle"))
-    scene_pct = _extract_expected_pct(answers.get("scene_and_background"))
-    overall_pct = _extract_expected_pct(answers.get("overall_visual_match"))
+    sys1_major_pct = _extract_expected_pct(answers.get("pose_alignment"))
+    pose_details_pct = _extract_expected_pct(answers.get("pose_details"))
+    sys1_pose_score = round((0.65 * sys1_major_pct) + (0.35 * pose_details_pct), 1)
+
+    if yolo_pose_score is not None:
+        hybrid_pose_score = round((0.50 * yolo_pose_score) + (0.50 * sys1_pose_score), 1)
+    else:
+        hybrid_pose_score = sys1_pose_score
 
     gate_reason: str | None = None
     if not has_person:
-        pose_pct = 0.0
-        framing_pct = 0.0
-        overall_pct = 0.0
-        weighted_score = round(0.10 * scene_pct, 1) if mode == "composite" else 0.0
+        sys1_major_pct = 0.0
+        pose_details_pct = 0.0
+        sys1_pose_score = 0.0
+        if yolo_pose_score is not None:
+            yolo_pose_score = 0.0
+        hybrid_pose_score = 0.0
+        weighted_score = 0.0
         passed = False
         gate_reason = "no_person_detected"
     elif not subject_count_match:
-        pose_pct = min(pose_pct, 35.0)
-        if mode == "pose_template":
-            raw_weighted = (0.65 * pose_pct) + (0.25 * framing_pct) + (0.10 * overall_pct)
-        else:
-            raw_weighted = (0.55 * pose_pct) + (0.20 * framing_pct) + (0.10 * scene_pct) + (0.15 * overall_pct)
-        weighted_score = round(min(raw_weighted, 45.0), 1)
+        hybrid_pose_score = round(min(hybrid_pose_score, 35.0), 1)
+        weighted_score = round(min(hybrid_pose_score, 45.0), 1)
         passed = False
         gate_reason = "subject_count_mismatch"
     else:
-        if mode == "pose_template":
-            weighted_score = round((0.65 * pose_pct) + (0.25 * framing_pct) + (0.10 * overall_pct), 1)
-        else:
-            weighted_score = round(
-                (0.55 * pose_pct) + (0.20 * framing_pct) + (0.10 * scene_pct) + (0.15 * overall_pct),
-                1,
-            )
+        weighted_score = hybrid_pose_score
         passed = (
             weighted_score >= config.similarity_pass_threshold
-            and pose_pct >= config.similarity_pose_min_threshold
+            and sys1_pose_score >= config.similarity_pose_min_threshold
         )
         if not passed and weighted_score >= config.similarity_pass_threshold:
             gate_reason = "pose_below_minimum"
+
+    if yolo_detail:
+        answers["yolo_pose_detail"] = yolo_detail
 
     t_vlm = time.perf_counter()
     coaching_title: str | None = None
@@ -1414,8 +1443,10 @@ async def evaluate_capture_similarity(
             captured_bytes,
             score_pct=weighted_score,
             passed=passed,
-            pose_pct=pose_pct,
-            framing_pct=framing_pct,
+            pose_pct=sys1_major_pct,
+            pose_details_pct=pose_details_pct,
+            yolo_pose_pct=yolo_pose_score,
+            sys1_pose_pct=sys1_pose_score,
             has_person=has_person,
             subject_count_match=subject_count_match,
             expected_people=expected_people,
@@ -1430,10 +1461,10 @@ async def evaluate_capture_similarity(
         passed=passed,
         threshold=config.similarity_pass_threshold,
         breakdown=SimilarityBreakdown(
-            pose_alignment=pose_pct,
-            framing_and_angle=framing_pct,
-            scene_and_background=scene_pct,
-            overall_visual_match=overall_pct,
+            pose_alignment=hybrid_pose_score,
+            yolo_pose=yolo_pose_score,
+            sys1_pose=sys1_pose_score,
+            pose_details=pose_details_pct,
         ),
         has_person=has_person,
         subject_count_match=subject_count_match,
@@ -1444,6 +1475,7 @@ async def evaluate_capture_similarity(
         raw_answers=answers,
         timings_sec={
             "preprocess": preprocess_sec,
+            "yolo_pose": yolo_pose_sec,
             "preload_wait": model_ready_wait_sec,
             "inference": inference_sec,
             "vlm_coaching": vlm_coaching_sec,

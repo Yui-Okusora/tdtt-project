@@ -121,9 +121,12 @@ async function startTestServers() {
           gate_reason: null,
           breakdown: {
             pose_alignment: 86.0,
-            framing_and_angle: 82.0,
-            scene_and_background: 80.0,
-            overall_visual_match: 87.0,
+            yolo_pose: 88.0,
+            sys1_pose: 81.0,
+            pose_details: 82.0,
+            framing_and_angle: 0.0,
+            scene_and_background: 0.0,
+            overall_visual_match: 0.0,
           },
           coaching_title: "Gợi ý điều chỉnh từ VLM",
           coaching_tips: [
@@ -298,7 +301,10 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
   const camHtml = CameraScreen();
   assert.match(camHtml, /AI PREVIEW/);
   assert.match(camHtml, /px-pose-real-img/);
-  assert.match(camHtml, /toggle-realtime-pose/);
+  assert.doesNotMatch(camHtml, /toggle-realtime-pose/);
+  assert.doesNotMatch(camHtml, /refSkeletonCanvas/);
+  const bottomBarHtml = camHtml.slice(camHtml.indexOf('class="px-camera-bottom"'));
+  assert.match(bottomBarHtml, /toggle-pose-overlay/);
   state.camera.stream = null;
 
   // Realtime YOLO Pose skeleton extraction & System-1 skeleton validation
@@ -329,6 +335,9 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
     referenceMode: "composite",
   });
   assert.equal(stage3.similarity_score, 84.5);
+  assert.equal(stage3.breakdown.yolo_pose, 88);
+  assert.equal(stage3.breakdown.sys1_pose, 81);
+  assert.equal(stage3.breakdown.pose_details, 82);
   assert.equal(stage3.passed, true);
   assert.equal(stage3.threshold, 78);
   assert.match(srv.received.at(-1).body, /name="expected_people"[\r\n]+2/);
