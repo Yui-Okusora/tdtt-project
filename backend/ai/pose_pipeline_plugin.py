@@ -61,7 +61,7 @@ class PosePipelineConfig:
     db_dsn: str = os.getenv("DB_DSN") or os.getenv("DATABASE_URL") or "postgresql://poseximi:poseximi@127.0.0.1:5432/poseximi"
     db_pool_min_size: int = int(os.getenv("DB_POOL_MIN_SIZE", "1"))
     db_pool_max_size: int = int(os.getenv("DB_POOL_MAX_SIZE", "10"))
-    sys1_model: str = os.getenv("SYS1_MODEL", "d1-omni-2b")
+    sys1_model: str = os.getenv("SYS1_MODEL", "d1-2b")
     vlm_model: str = os.getenv("VLM_MODEL", "qwen-3.5-9b-vision")
     embed_model: str = os.getenv("EMBED_MODEL", "bge-m3")
     rerank_model: str = os.getenv("RERANK_MODEL", "bge-reranker-v2-m3")
@@ -76,12 +76,13 @@ class PosePipelineConfig:
     similarity_pass_threshold: float = float(os.getenv("SIMILARITY_PASS_THRESHOLD", "78.0"))
     similarity_pose_min_threshold: float = float(os.getenv("SIMILARITY_POSE_MIN_THRESHOLD", "70.0"))
     similarity_person_min_prob: float = float(os.getenv("SIMILARITY_PERSON_MIN_PROB", "0.65"))
-    # D1-Omni image-token count depends on its tokenizer; retry smaller if the context overflows.
+    similarity_count_min_prob: float = float(os.getenv("SIMILARITY_COUNT_MIN_PROB", "0.50"))
+    # System-1 image-token count depends on its tokenizer; retry smaller if the context overflows.
     similarity_max_edge: int = max(96, min(512, int(os.getenv("SIMILARITY_MODEL_MAX_EDGE", "512"))))
     similarity_retry_edge: int = max(128, min(384, int(os.getenv("SIMILARITY_RETRY_MAX_EDGE", "256"))))
     yolo_pose_model: str = os.getenv("YOLO_POSE_MODEL", "yolo11n-pose.pt")
     yolo_pose_device: str = os.getenv("YOLO_POSE_DEVICE", "cpu")
-    skeleton_validate_model: str = os.getenv("SKELETON_VALIDATE_MODEL") or os.getenv("SYS1_MODEL", "d1-omni-2b")
+    skeleton_validate_model: str = os.getenv("SKELETON_VALIDATE_MODEL") or os.getenv("SYS1_MODEL", "d1-2b")
     skeleton_choice_min_prob: float = float(os.getenv("SKELETON_CHOICE_MIN_PROB", "0.45"))
     skeleton_angle_tolerance_deg: float = float(os.getenv("SKELETON_ANGLE_TOLERANCE_DEG", "15.0"))
 
@@ -592,7 +593,7 @@ def _parse_vlm_json(content: str, forced_count: int | None = None) -> dict:
 async def validate_inputs(client: httpx.AsyncClient, bg_b64: str, subj_b64: str) -> dict:
     await ensure_model_ready(client, config.sys1_model)
     payload = {
-        "model": "d1-2b",
+        "model": config.sys1_model,
         "state": {
             "messages": [
                 {
@@ -1054,7 +1055,7 @@ async def run_stage2_preview(
 
 
 # ==============================================================================
-# STAGE 3: Post-Capture Similarity Check (d1-omni-2b Preview vs. Captured Photo)
+# STAGE 3: Post-Capture Similarity Check (d1-2b Preview vs. Captured Photo)
 # ==============================================================================
 
 
@@ -1117,7 +1118,7 @@ async def evaluate_capture_similarity(
     expected_people: int | None = None,
     reference_mode: str = "composite",
 ) -> CaptureSimilarityResponse:
-    """Uses d1-omni-2b (/v1/systemone) to score similarity between preview and captured photo."""
+    """Uses d1-2b (/v1/systemone) to score similarity between preview and captured photo."""
     if not preview_bytes or not captured_bytes:
         raise HTTPException(status_code=422, detail="Both preview_image and captured_image are required.")
 
@@ -1138,27 +1139,43 @@ async def evaluate_capture_similarity(
         if mode == "pose_template"
         else "Image 1 (target AI preview composite showing the expected person and pose in the scene):"
     )
-    count_instruction = (
-        f"Look ONLY at Image 2. Are there EXACTLY {expected_people} real human "
-        f"{'person' if expected_people == 1 else 'people'} clearly visible in Image 2?"
-        if expected_people is not None
-        else "Compare the number of visible real people in Image 2 against Image 1. "
-        "Does Image 2 contain the SAME number of people as Image 1 (not an empty scene and not missing/extra people)?"
-    )
+    if expected_people is not None:
+        noun = "person" if expected_people == 1 else "people"
+        count_instruction = (
+            f"Look ONLY at Image 2 (the user captured photograph). Focus on the main foreground/midground subjects "
+            f"(ignore paintings, posters, mirrors/reflections, or tiny distant background passersby). "
+            f"Are there {expected_people} main human {noun} visible in Image 2?"
+        )
+        count_criteria = {
+            "yes": f"There are {expected_people} main human {noun} clearly visible in Image 2",
+            "no": f"No person visible, or clearly fewer or more than {expected_people} main people in Image 2",
+        }
+    else:
+        count_instruction = (
+            "Compare the number of main foreground/midground people in Image 2 against Image 1 "
+            "(ignore reflections, posters, or tiny distant passersby). "
+            "Does Image 2 contain the same number of main subjects as Image 1?"
+        )
+        count_criteria = {
+            "yes": "Image 2 shows the same number of main subjects as Image 1",
+            "no": "No person visible, fewer subjects, or extra subjects in Image 2",
+        }
 
     payload = {
         "model": config.sys1_model,
-        "state": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": img1_label},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{prev_b64}"}},
-                    {"type": "text", "text": "Image 2 (user captured photograph):"},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{cap_b64}"}},
-                ],
-            }
-        ],
+        "state": {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": img1_label},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{prev_b64}"}},
+                        {"type": "text", "text": "Image 2 (user captured photograph):"},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{cap_b64}"}},
+                    ],
+                }
+            ]
+        },
         "questions": {
             "has_person_in_captured": {
                 "type": "choice",
@@ -1174,10 +1191,7 @@ async def evaluate_capture_similarity(
             "subject_count_match": {
                 "type": "choice",
                 "instructions": count_instruction,
-                "criteria": {
-                    "yes": "Exact same number of real people visible in Image 2",
-                    "no": "No person visible, fewer people, or more people than expected",
-                },
+                "criteria": count_criteria,
             },
             "pose_alignment": {
                 "type": "score",
@@ -1243,8 +1257,8 @@ async def evaluate_capture_similarity(
         prev_b64, cap_b64 = await asyncio.to_thread(
             _prepare_similarity_images, preview_bytes, captured_bytes, config.similarity_retry_edge
         )
-        payload["state"][0]["content"][1]["image_url"]["url"] = f"data:image/jpeg;base64,{prev_b64}"
-        payload["state"][0]["content"][3]["image_url"]["url"] = f"data:image/jpeg;base64,{cap_b64}"
+        payload["state"]["messages"][0]["content"][1]["image_url"]["url"] = f"data:image/jpeg;base64,{prev_b64}"
+        payload["state"]["messages"][0]["content"][3]["image_url"]["url"] = f"data:image/jpeg;base64,{cap_b64}"
         retried_at_smaller_size = True
         res = await client.post(f"{config.router_url}/v1/systemone", json=payload, timeout=180.0)
     _raise_with_detail(res, "systemone_similarity")
@@ -1259,7 +1273,7 @@ async def evaluate_capture_similarity(
     subject_count_match = has_person and _choice_matches(
         answers.get("subject_count_match"),
         expected="yes",
-        min_prob=config.sys1_choice_min_prob,
+        min_prob=config.similarity_count_min_prob,
     )
 
     pose_pct = _extract_expected_pct(answers.get("pose_alignment"))
@@ -1811,17 +1825,19 @@ async def evaluate_skeleton_alignment(
 
     payload = {
         "model": config.skeleton_validate_model,
-        "state": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "Image 1 (reference pose skeleton):"},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{ref_img_b64}"}},
-                    {"type": "text", "text": "Image 2 (live user camera skeleton):"},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{live_img_b64}"}},
-                ],
-            }
-        ],
+        "state": {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Image 1 (reference pose skeleton):"},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{ref_img_b64}"}},
+                        {"type": "text", "text": "Image 2 (live user camera skeleton):"},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{live_img_b64}"}},
+                    ],
+                }
+            ]
+        },
         "questions": questions,
     }
 

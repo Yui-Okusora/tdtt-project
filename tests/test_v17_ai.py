@@ -73,7 +73,7 @@ context = {
     '_model_readiness_locks': {}, '_model_readiness_state': {},
     'config': SimpleNamespace(
         router_url='http://mock-router',
-        sys1_model='d1-omni-2b',
+        sys1_model='d1-2b',
         embed_model='bge-m3',
         rerank_model='bge-reranker-v2-m3',
         default_top_k=6,
@@ -88,11 +88,12 @@ context = {
         similarity_pass_threshold=78.0,
         similarity_pose_min_threshold=70.0,
         similarity_person_min_prob=0.65,
+        similarity_count_min_prob=0.50,
         vlm_model='qwen-3.5-9b-vision',
         router_admin_token='router-secret',
         yolo_pose_model='yolo11n-pose.pt',
         yolo_pose_device='cpu',
-        skeleton_validate_model='d1-omni-2b',
+        skeleton_validate_model='d1-2b',
         skeleton_choice_min_prob=0.45,
         skeleton_angle_tolerance_deg=15.0,
     ),
@@ -118,7 +119,9 @@ def expected_quantization(quality):
 
 def check_image_sizes(payload, limit, quality):
     image_urls = list(payload.get('images', []))
-    for entry in payload.get('state', []):
+    state_obj = payload.get('state')
+    entries = state_obj.get('messages', []) if isinstance(state_obj, dict) else (state_obj if isinstance(state_obj, list) else [])
+    for entry in entries:
         if not isinstance(entry, dict):
             continue
         content = entry.get('content', [entry])
@@ -219,7 +222,7 @@ async def test_similarity_retry_and_model_readiness():
     client = Client()
     context['get_http_client'] = lambda: client
     async def ready(client, model_name):
-        assert model_name == 'd1-omni-2b'
+        assert model_name == 'd1-2b'
         await event.wait()
         return 0.01
     context['ensure_model_ready'] = ready
@@ -287,7 +290,19 @@ async def test_similarity_gates():
     assert res_uncertain.passed is False
     assert res_uncertain.gate_reason == 'no_person_detected'
 
-    # 3. Wrong person count must cap pose & total score
+    # 3. Wrong person count must cap pose & total score, while >= 0.50 yes passes
+    context['get_http_client'] = lambda: StaticClient({
+        'has_person_in_captured': {'choice': 'yes', 'probabilities': {'yes': 0.95, 'no': 0.05}},
+        'subject_count_match': {'choice': 'yes', 'probabilities': {'yes': 0.55, 'no': 0.45}},
+        'pose_alignment': {'score': 2.8},
+        'framing_and_angle': {'score': 2.8},
+        'scene_and_background': {'score': 2.8},
+        'overall_visual_match': {'score': 2.8},
+    })
+    res_count_ok = await evaluate(make_image(), make_image(), expected_people=2)
+    assert res_count_ok.subject_count_match is True
+    assert res_count_ok.passed is True
+
     context['get_http_client'] = lambda: StaticClient({
         'has_person_in_captured': {'choice': 'yes', 'probabilities': {'yes': 0.95, 'no': 0.05}},
         'subject_count_match': {'choice': 'no', 'probabilities': {'yes': 0.2, 'no': 0.8}},
