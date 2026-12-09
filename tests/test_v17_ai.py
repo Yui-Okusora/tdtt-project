@@ -20,13 +20,14 @@ from pydantic import BaseModel
 SOURCE = Path(__file__).resolve().parents[1] / 'backend/ai/pose_pipeline_plugin.py'
 TREE = ast.parse(SOURCE.read_text(encoding='utf-8'))
 WANTED = {
-    'normalize_to_jpeg_bytes', '_prepare_similarity_images', '_is_context_overflow',
+    'normalize_to_jpeg_bytes', '_prepare_similarity_images', '_prepare_vlm_images', '_is_context_overflow',
     '_extract_expected_score', '_extract_expected_pct', '_choice_matches',
     '_bind_subject_tokens', '_strip_pose_location_bias', 'build_qwen_prompt',
     '_build_anchored_rag_query', 'retrieve_ranked_poses',
     'ensure_benchmark_table', '_timings_sec_to_ms', 'record_ai_benchmark',
     '_run_benchmarked_stage', 'get_benchmarks_endpoint',
-    'validate_upload_endpoint', 'evaluate_capture_similarity',
+    'validate_upload_endpoint', '_parse_coaching_json', 'generate_similarity_coaching_vlm',
+    'evaluate_capture_similarity',
     'SimilarityBreakdown', 'CaptureSimilarityResponse', 'ImageValidationResponse',
     'PoseSkeletonResponse', 'SkeletonValidateResponse',
     'evaluate_skeleton_alignment',
@@ -205,10 +206,20 @@ async def test_validation():
 
 async def test_similarity_retry_and_model_readiness():
     event = asyncio.Event()
+    ready_models = []
     class Client:
         def __init__(self): self.calls=[]
         async def post(self, url, json, timeout):
-            self.calls.append(json)
+            self.calls.append((url, json))
+            if url.endswith('/v1/chat/completions'):
+                assert json['model'] == context['config'].vlm_model
+                return Response(200, {
+                    'choices': [{
+                        'message': {
+                            'content': '{"title": "Gợi ý điều chỉnh từ VLM", "tips": ["Nâng khuỷu tay trái lên ngang vai.", "Bước chân phải lên trước một nửa bàn chân."]}'
+                        }
+                    }]
+                })
             if len(self.calls) == 1:
                 check_image_sizes(json, 512, 85)
                 return Response(422, {'error': 'input (42028 tokens) is too large to process; increase physical batch size'})
@@ -222,8 +233,10 @@ async def test_similarity_retry_and_model_readiness():
     client = Client()
     context['get_http_client'] = lambda: client
     async def ready(client, model_name):
-        assert model_name == 'd1-2b'
-        await event.wait()
+        ready_models.append(model_name)
+        if len(ready_models) == 1:
+            assert model_name == 'd1-2b'
+            await event.wait()
         return 0.01
     context['ensure_model_ready'] = ready
     def raise_with_detail(res, where):
@@ -234,12 +247,15 @@ async def test_similarity_retry_and_model_readiness():
     assert len(client.calls) == 0, 'Similarity started before model preload completed'
     event.set()
     result=await task
-    assert len(client.calls) == 2
+    assert len(client.calls) == 3
+    assert ready_models == ['d1-2b', context['config'].vlm_model]
     assert result.timings_sec['retried_at_smaller_size'] == 1.0
     assert result.timings_sec['image_edge_used'] == 256.0
     assert result.passed is True
     assert result.threshold == 78.0
-    print('PASS Stage-3: waits for requested model, 512px q85 first, 256px q85 retry on token overflow')
+    assert result.coaching_title == 'Gợi ý điều chỉnh từ VLM'
+    assert result.coaching_tips == ['Nâng khuỷu tay trái lên ngang vai.', 'Bước chân phải lên trước một nửa bàn chân.']
+    print('PASS Stage-3: waits for requested model, 512px q85 first, 256px q85 retry, and VLM_MODEL coaching')
 
 
 async def test_similarity_gates():
@@ -253,6 +269,8 @@ async def test_similarity_gates():
             self.answers = answers
             self.last_payload = None
         async def post(self, url, json, timeout):
+            if url.endswith('/v1/chat/completions'):
+                return Response(200, {'choices': [{'message': {'content': '{"title": "Đề xuất từ VLM", "tips": ["Đặt tay trái lên hông, chân phải bước nhẹ lên trước."]}'}}]})
             self.last_payload = json
             return Response(200, {'answers': self.answers})
 

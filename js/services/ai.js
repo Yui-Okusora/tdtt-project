@@ -324,6 +324,14 @@ export function normalizeSimilarityResult(data) {
     similarityScore >= threshold &&
     poseScore >= poseMin;
 
+  const coachingTitle =
+    typeof data.coaching_title === "string" && data.coaching_title.trim()
+      ? data.coaching_title.trim()
+      : null;
+  const coachingTips = Array.isArray(data.coaching_tips)
+    ? data.coaching_tips.map((t) => String(t || "").trim()).filter(Boolean)
+    : [];
+
   return {
     ...data,
     similarity_score:
@@ -333,6 +341,8 @@ export function normalizeSimilarityResult(data) {
     has_person: hasPerson,
     subject_count_match: subjectCountMatch,
     gate_reason: passed ? null : gateReason,
+    coaching_title: coachingTitle,
+    coaching_tips: coachingTips,
     breakdown: {
       ...breakdown,
       pose_alignment: poseScore,
