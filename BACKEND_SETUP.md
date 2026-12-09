@@ -162,7 +162,7 @@ AI_HOST=127.0.0.1
 AI_PORT=8001
 ROUTER_URL=http://127.0.0.1:8000
 DB_DSN=postgresql://postgres:YOUR_DB_PASSWORD@localhost:5432/poseximi
-SYS1_MODEL=d1-omni-2b
+SYS1_MODEL=d1-2b
 VLM_MODEL=qwen-3.5-9b-vision
 EMBED_MODEL=bge-m3
 RERANK_MODEL=bge-reranker-v2-m3
@@ -186,7 +186,7 @@ SIMILARITY_PASS_THRESHOLD=70.0
 
 | Method | Endpoint | Giai đoạn | Chức năng |
 | --- | --- | --- | --- |
-| POST | `/api/v1/pose-candidates` | Stage 1 | Kiểm tra chất lượng ảnh (System-1 `d1-omni-2b`), phân tích bối cảnh/chủ thể (VLM `qwen-3.5-9b-vision`), truy xuất & xếp hạng pose (`pgvector` + `bge-reranker-v2-m3`) |
+| POST | `/api/v1/pose-candidates` | Stage 1 | Kiểm tra chất lượng ảnh (System-1 `d1-2b`), phân tích bối cảnh/chủ thể (VLM `qwen-3.5-9b-vision`), truy xuất & xếp hạng pose (`pgvector` + `bge-reranker-v2-m3`) |
 | POST | `/api/v1/preview` | Stage 2 | Sinh ảnh ghép thử nhân vật vào bối cảnh theo tư thế đã chọn |
 | POST | `/api/v1/similarity` | Stage 3 | Chấm điểm tương đồng (0–100%) giữa ảnh xem trước/mẫu và ảnh người dùng chụp thực tế |
 | GET | `/api/v1/health` | Health | Kiểm tra trạng thái dịch vụ AI và cấu hình model |
