@@ -36,9 +36,11 @@ import {
   openCamera,
   flipCamera,
   setZoom,
+  applyVideoZoomTransform,
   stopCamera,
   captureCamera,
   openInputCamera,
+  flipInputCamera,
   stopInputCamera,
   attachInputCamera,
   captureInput,
@@ -148,6 +150,7 @@ function attachLiveCamera() {
   if (video && state.camera.stream) {
     video.srcObject = state.camera.stream;
     video.play().catch(() => toast("Không phát được video camera."));
+    applyVideoZoomTransform();
     syncRealtimePoseCheck();
   } else {
     stopRealtimePoseCheck();
@@ -633,12 +636,13 @@ async function processFile(file) {
   }
 }
 async function launchInputCamera(kind) {
+  const initialFacing = kind === "background" ? "environment" : "user";
   showModal(
-    `<h2>Chụp ${kind === "background" ? "ảnh background" : "ảnh toàn thân mọi người"}</h2><div class="modal-camera-stage"><video id="inputLiveVideo" autoplay muted playsinline></video></div><p class="capture-footnote">Giữ thiết bị ổn định, lấy đủ khung hình.</p><div class="modal-actionbar"><button class="btn btn-outline" data-action="modal-close">Hủy</button><button class="btn btn-primary" data-action="take-input-photo">◎ Chụp ảnh</button></div>`,
+    `<h2>Chụp ${kind === "background" ? "ảnh background" : "ảnh toàn thân mọi người"}</h2><div class="modal-camera-stage ${initialFacing === "user" ? "is-selfie" : ""}"><video id="inputLiveVideo" autoplay muted playsinline></video></div><p class="capture-footnote">Giữ thiết bị ổn định, lấy đủ khung hình.</p><div class="modal-actionbar"><button class="btn btn-outline" type="button" data-action="modal-close">Hủy</button><button class="btn btn-outline" type="button" id="flipInputCameraBtn" data-action="flip-input-camera">${initialFacing === "user" ? "Đổi sang cam sau" : "Đổi sang cam trước"}</button><button class="btn btn-primary" type="button" data-action="take-input-photo">Chụp ảnh</button></div>`,
     "camera-input-modal",
   );
   try {
-    await openInputCamera(kind);
+    await openInputCamera(kind, initialFacing);
     attachInputCamera();
   } catch (error) {
     stopInputCamera();
@@ -1304,14 +1308,6 @@ main.addEventListener("click", async (event) => {
     case "back-poses":
       navigate("poses");
       break;
-    case "set-timer":
-      state.camera.timer = Number(button.dataset.timer);
-      render();
-      break;
-    case "toggle-grid":
-      state.camera.grid = !state.camera.grid;
-      render();
-      break;
     case "retake-camera":
       state.capturedPhoto = null;
       state.photoTitle = "";
@@ -1359,9 +1355,6 @@ main.addEventListener("click", async (event) => {
       break;
     case "go-camera":
       navigate("capture");
-      break;
-    case "open-file":
-      beginUpload("capture");
       break;
     case "open-camera":
       await cameraStart();
@@ -1469,22 +1462,6 @@ main.addEventListener("input", async (event) => {
     if (noMatches) noMatches.hidden = visible > 0;
     return;
   }
-  if (event.target.id === "poseOpacity") {
-    const alpha = Math.min(1, Math.max(0.45, Number(event.target.value)));
-    state.camera.overlayOpacity = alpha;
-    const guide = $(".px-pose-note");
-    if (guide) guide.style.opacity = String(alpha);
-    const value = $("#poseOpacityValue");
-    if (value) value.textContent = Math.round(alpha * 100) + "%";
-    return;
-  }
-  if (event.target.id !== "zoomCamera") return;
-  try {
-    if (await setZoom(event.target.value))
-      $("#zoomAmount").textContent = state.camera.zoom.toFixed(1) + "×";
-  } catch {
-    toast("Camera không hỗ trợ thu phóng tại mức này.");
-  }
 });
 $("#modalRoot").addEventListener("click", async (event) => {
   if (event.target.matches("[data-backdrop]")) return modalClose();
@@ -1510,6 +1487,24 @@ $("#modalRoot").addEventListener("click", async (event) => {
         authFeedback("#resetFeedback", result.message, true);
       } catch (error) { authFeedback("#resetFeedback", error.message); }
       finally { button.disabled = false; }
+      break;
+    }
+    case "flip-input-camera": {
+      button.disabled = true;
+      try {
+        await flipInputCamera();
+        attachInputCamera();
+        button.textContent =
+          state.inputCameraFacing === "user"
+            ? "Đổi sang cam sau"
+            : "Đổi sang cam trước";
+      } catch (error) {
+        toast(
+          "Không đổi được camera: " + (error.message || "camera không hỗ trợ."),
+        );
+      } finally {
+        button.disabled = false;
+      }
       break;
     }
     case "take-input-photo":
@@ -1586,18 +1581,82 @@ input.addEventListener("change", async () => {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && $("#modalRoot").children.length) modalClose();
 });
-for (const name of ["dragenter", "dragover", "dragleave", "drop"])
-  main.addEventListener(name, (event) => {
-    const dz = event.target.closest("#captureDropzone");
-    if (!dz) return;
-    event.preventDefault();
-    if (["dragenter", "dragover"].includes(name)) dz.classList.add("dragover");
-    else dz.classList.remove("dragover");
-    if (name === "drop") {
-      state.fileTarget = "capture";
-      processFile(event.dataTransfer.files?.[0]);
+let pinchStartDist = 0;
+let pinchStartZoom = 1;
+let pinchApplying = false;
+let pinchQueuedZoom = null;
+
+function touchDistance(t1, t2) {
+  return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+}
+
+async function flushPinchZoom(targetZoom) {
+  pinchQueuedZoom = targetZoom;
+  if (pinchApplying) return;
+  pinchApplying = true;
+  try {
+    while (pinchQueuedZoom !== null) {
+      const next = pinchQueuedZoom;
+      pinchQueuedZoom = null;
+      await setZoom(next).catch(() => {});
     }
-  });
+  } finally {
+    pinchApplying = false;
+  }
+}
+
+main.addEventListener(
+  "touchstart",
+  (event) => {
+    if (
+      state.page !== "capture" ||
+      !state.camera.stream ||
+      state.capturedPhoto ||
+      event.touches.length !== 2
+    ) {
+      return;
+    }
+    if (event.target.closest("button, a, input, aside")) return;
+    pinchStartDist = touchDistance(event.touches[0], event.touches[1]);
+    pinchStartZoom = state.camera.zoom || 1;
+  },
+  { passive: true },
+);
+
+main.addEventListener(
+  "touchmove",
+  (event) => {
+    if (
+      state.page !== "capture" ||
+      !state.camera.stream ||
+      state.capturedPhoto ||
+      event.touches.length !== 2 ||
+      pinchStartDist <= 0
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const dist = touchDistance(event.touches[0], event.touches[1]);
+    const ratio = dist / pinchStartDist;
+    const minZ = Number(state.camera.minZoom) || 1;
+    const maxZ = Number(state.camera.maxZoom) || 3;
+    const nextZoom = Math.min(maxZ, Math.max(minZ, pinchStartZoom * ratio));
+    void flushPinchZoom(nextZoom);
+  },
+  { passive: false },
+);
+
+for (const endEvt of ["touchend", "touchcancel"]) {
+  main.addEventListener(
+    endEvt,
+    (event) => {
+      if (event.touches.length < 2) {
+        pinchStartDist = 0;
+      }
+    },
+    { passive: true },
+  );
+}
 window.addEventListener("hashchange", () => {
   if (!state.user) return;
   const parsed = parseUrlHash();

@@ -287,13 +287,84 @@ def _draw_normalized_persons(persons: list[dict[str, Any]], size: int = 256) -> 
     return base64.b64encode(buf.getvalue()).decode()
 
 
+def _angle_diff_deg(a: float, b: float, *, periodic: bool = False) -> float:
+    diff = abs(float(a) - float(b))
+    if periodic:
+        diff = diff % 360.0
+        return round(min(diff, 360.0 - diff), 1)
+    return round(diff, 1)
+
+
+def match_live_to_reference_persons(
+    ref_persons: list[dict[str, Any]],
+    live_persons: list[dict[str, Any]],
+) -> list[tuple[int, int]]:
+    """Greedily matches live detected persons to reference slots by horizontal position."""
+    if not ref_persons or not live_persons:
+        return []
+    pairs: list[tuple[float, int, int]] = []
+    for r_idx, rp in enumerate(ref_persons):
+        rx = rp.get("center_x")
+        if rx is None:
+            rx = _center_x(rp.get("keypoints") or [])
+        for l_idx, lp in enumerate(live_persons):
+            lx = lp.get("center_x")
+            if lx is None:
+                lx = _center_x(lp.get("keypoints") or [])
+            pairs.append((abs(float(rx) - float(lx)), r_idx, l_idx))
+    pairs.sort(key=lambda item: item[0])
+
+    used_ref: set[int] = set()
+    used_live: set[int] = set()
+    matched: list[tuple[int, int]] = []
+    for _, r_idx, l_idx in pairs:
+        if r_idx in used_ref or l_idx in used_live:
+            continue
+        used_ref.add(r_idx)
+        used_live.add(l_idx)
+        matched.append((r_idx, l_idx))
+    matched.sort(key=lambda item: item[0])
+    return matched
+
+
+_GROUP_ANGLE_KEYS: dict[str, tuple[tuple[str, bool], ...]] = {
+    "head_torso": (("torso_tilt", True), ("shoulder_tilt", True)),
+    "left_arm": (("left_shoulder", False), ("left_elbow", False)),
+    "right_arm": (("right_shoulder", False), ("right_elbow", False)),
+    "left_leg": (("left_hip", False), ("left_knee", False)),
+    "right_leg": (("right_hip", False), ("right_knee", False)),
+}
+
+
+def evaluate_group_angle_deltas(
+    ref_person: dict[str, Any],
+    live_person: dict[str, Any],
+) -> dict[str, float | None]:
+    """Computes max absolute angle delta (deg) per bone group for tolerant pose matching."""
+    ra = ref_person.get("angles") or compute_pose_angles(ref_person.get("keypoints") or [])
+    la = live_person.get("angles") or compute_pose_angles(live_person.get("keypoints") or [])
+    deltas: dict[str, float | None] = {}
+    for grp, specs in _GROUP_ANGLE_KEYS.items():
+        grp_diffs = []
+        for key, periodic in specs:
+            rv = ra.get(key)
+            lv = la.get(key)
+            if rv is not None and lv is not None:
+                grp_diffs.append(_angle_diff_deg(rv, lv, periodic=periodic))
+        deltas[grp] = max(grp_diffs) if grp_diffs else None
+    return deltas
+
+
 def summarize_skeleton_comparison(
     ref_skeleton: dict[str, Any],
     live_skeleton: dict[str, Any],
+    matched_pairs: list[tuple[int, int]] | None = None,
 ) -> tuple[str, str, str]:
     """Produces (ref_img_b64, live_img_b64, geometric_summary_text) for System-1."""
     ref_persons = ref_skeleton.get("persons") or []
     live_persons = live_skeleton.get("persons") or []
+    if matched_pairs is None:
+        matched_pairs = match_live_to_reference_persons(ref_persons, live_persons)
 
     ref_b64 = _draw_normalized_persons(ref_persons)
     live_b64 = _draw_normalized_persons(live_persons)
@@ -302,32 +373,43 @@ def summarize_skeleton_comparison(
         f"Reference person_count={len(ref_persons)}, Live person_count={len(live_persons)}.",
         "Color legend in both stick-figure images: cyan=head/torso, blue=left_arm, orange=right_arm, purple=left_leg, yellow=right_leg.",
     ]
-    pair_count = min(len(ref_persons), len(live_persons))
-    for i in range(pair_count):
-        ra = ref_persons[i].get("angles") or compute_pose_angles(ref_persons[i].get("keypoints") or [])
-        la = live_persons[i].get("angles") or compute_pose_angles(live_persons[i].get("keypoints") or [])
+    for r_idx, l_idx in matched_pairs:
+        ra = ref_persons[r_idx].get("angles") or compute_pose_angles(ref_persons[r_idx].get("keypoints") or [])
+        la = live_persons[l_idx].get("angles") or compute_pose_angles(live_persons[l_idx].get("keypoints") or [])
         diffs = []
-        for k in (
-            "torso_tilt",
-            "shoulder_tilt",
-            "left_shoulder",
-            "left_elbow",
-            "right_shoulder",
-            "right_elbow",
-            "left_hip",
-            "left_knee",
-            "right_hip",
-            "right_knee",
+        for k, periodic in (
+            ("torso_tilt", True),
+            ("shoulder_tilt", True),
+            ("left_shoulder", False),
+            ("left_elbow", False),
+            ("right_shoulder", False),
+            ("right_elbow", False),
+            ("left_hip", False),
+            ("left_knee", False),
+            ("right_hip", False),
+            ("right_knee", False),
         ):
             rv = ra.get(k)
             lv = la.get(k)
             if rv is not None and lv is not None:
-                delta = round(abs(float(rv) - float(lv)), 1)
+                delta = _angle_diff_deg(rv, lv, periodic=periodic)
                 diffs.append(f"{k}: ref={rv}deg vs live={lv}deg (diff={delta}deg)")
         if diffs:
-            lines.append(f"Person {i + 1} angles: " + "; ".join(diffs))
+            lines.append(f"Matched pair ref#{r_idx + 1} <-> live#{l_idx + 1} angles: " + "; ".join(diffs))
 
     return ref_b64, live_b64, "\n".join(lines)
+
+
+def visible_bone_groups_for_person(person: dict[str, Any]) -> dict[str, bool]:
+    """Reports which bone groups have visible keypoints for a single person."""
+    visibility = {grp: False for grp in BONE_GROUPS}
+    kps = person.get("keypoints") or []
+    if len(kps) < 17:
+        return visibility
+    for grp, edges in BONE_GROUPS.items():
+        if any(kps[a][2] >= MIN_KP_CONF and kps[b][2] >= MIN_KP_CONF for a, b in edges):
+            visibility[grp] = True
+    return visibility
 
 
 def visible_bone_groups(skeleton: dict[str, Any]) -> dict[str, bool]:
@@ -335,11 +417,9 @@ def visible_bone_groups(skeleton: dict[str, Any]) -> dict[str, bool]:
     persons = skeleton.get("persons") or []
     visibility = {grp: False for grp in BONE_GROUPS}
     for person in persons:
-        kps = person.get("keypoints") or []
-        if len(kps) < 17:
-            continue
-        for grp, edges in BONE_GROUPS.items():
-            if any(kps[a][2] >= MIN_KP_CONF and kps[b][2] >= MIN_KP_CONF for a, b in edges):
+        p_vis = visible_bone_groups_for_person(person)
+        for grp, flag in p_vis.items():
+            if flag:
                 visibility[grp] = True
     return visibility
 

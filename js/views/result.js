@@ -64,7 +64,7 @@ function renderSimilaritySection(pose) {
         </div>
         <span class="px-similarity-badge ${sim.passed ? "is-pass" : "is-warn"}">${safe(getSimilarityBadgeText(sim))}</span>
       </div>
-      <div class="px-similarity-meters">
+      <div class="px-similarity-meters" hidden aria-hidden="true">
         ${metrics
           .map(
             ([label, val]) => `<div class="px-meter-row">

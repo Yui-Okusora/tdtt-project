@@ -26,7 +26,7 @@ export async function decodeFile(file) {
 }
 
 /** @param {HTMLImageElement|HTMLVideoElement} image browser image or camera video */
-export function imageToJpeg(image, { mirror = false, filename = "Ảnh" } = {}) {
+export function imageToJpeg(image, { mirror = false, filename = "Ảnh", zoom = 1 } = {}) {
   const w = image.videoWidth || image.naturalWidth || image.width;
   const h = image.videoHeight || image.naturalHeight || image.height;
   if (!w || !h) throw new Error("Ảnh chưa sẵn sàng.");
@@ -34,6 +34,11 @@ export function imageToJpeg(image, { mirror = false, filename = "Ảnh" } = {}) 
     throw new Error(
       `${filename}: cạnh ngắn tối thiểu 480px (480p). Ảnh hiện tại ${w}×${h}px.`,
     );
+  const effectiveZoom = Number.isFinite(Number(zoom)) && Number(zoom) > 1 ? Number(zoom) : 1;
+  const cropW = w / effectiveZoom;
+  const cropH = h / effectiveZoom;
+  const sx = (w - cropW) / 2;
+  const sy = (h - cropH) / 2;
   const scale = Math.min(
     1,
     MAX_SHORT_EDGE / Math.min(w, h),
@@ -49,7 +54,7 @@ export function imageToJpeg(image, { mirror = false, filename = "Ảnh" } = {}) 
     ctx.translate(targetW, 0);
     ctx.scale(-1, 1);
   }
-  ctx.drawImage(image, 0, 0, targetW, targetH);
+  ctx.drawImage(image, sx, sy, cropW, cropH, 0, 0, targetW, targetH);
   return {
     dataUrl: canvas.toDataURL("image/jpeg", 0.84),
     resized: scale < 1,

@@ -9,6 +9,8 @@ const P = {
     '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M17 5a3 3 0 0 1 0 6M19 20v-2a5 5 0 0 0 -3 -4.6"/>',
   camera:
     '<path d="M4 7h3l2-2h6l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2H4a2 2 0 0 1 -2 -2V9a2 2 0 0 1 2 -2z"/><circle cx="12" cy="13" r="3.5"/>',
+  "camera-rotate":
+    '<path d="M5 7h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V9a2 2 0 0 1 2 -2z"/><path d="M9.5 13a2.5 2.5 0 0 1 4.2 -1.8l.8 .8m0 -2.5v2.5h-2.5"/><path d="M14.5 13a2.5 2.5 0 0 1 -4.2 1.8l-.8 -.8m0 2.5v-2.5h2.5"/>',
   "library-photo":
     '<path d="M6 4h13a2 2 0 0 1 2 2v13a2 2 0 0 1 -2 2H6a2 2 0 0 1 -2 -2V6a2 2 0 0 1 2 -2z"/><path d="M2 17V5a3 3 0 0 1 3 -3h12"/><circle cx="15" cy="9" r="1.5"/><path d="M6 17l4 -4l3 3l3 -3l4 4"/>',
   "lock-square-rounded":
@@ -57,6 +59,7 @@ const ACTION = {
   "open-file": "cloud-upload",
   "open-camera": "camera",
   "capture-photo": "camera",
+  "flip-camera": "camera-rotate",
   "stop-camera": "camera-off",
   "toggle-pose-overlay": "image-in-picture",
   "go-results": "arrow-badge-right",

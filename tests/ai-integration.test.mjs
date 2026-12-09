@@ -169,6 +169,7 @@ async function startTestServers() {
             right_leg: true,
           },
           bone_status: { "5-7": true, "6-8": false },
+          person_bone_status: [{ "5-7": true, "6-8": false }],
           all_correct: false,
           raw_answers: {},
           timings_sec: { total: 0.12 },
@@ -310,6 +311,7 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
   assert.equal(skelValidation.person_detected, true);
   assert.equal(skelValidation.bone_status["5-7"], true);
   assert.equal(skelValidation.bone_status["6-8"], false);
+  assert.equal(skelValidation.person_bone_status[0]["5-7"], true);
 
   // Stage 3: Capture similarity check
   state.capturedPhoto = TINY_PNG_DATA_URL;
@@ -329,7 +331,7 @@ test("Full AI pipeline (Stage 1 -> Stage 2 -> Stage 3) through Node proxy & fron
   const resultHtml = renderResult();
   assert.match(resultHtml, /84\.5%/);
   assert.match(resultHtml, /Đạt chuẩn/);
-  assert.match(resultHtml, /86%/);
+  assert.match(resultHtml, /<div class="px-similarity-meters" hidden/);
 
   // System-1 422 validation alert rendering in wizard
   state.wizardStep = 3;

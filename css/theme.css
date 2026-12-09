@@ -321,6 +321,9 @@ input:focus-visible {
   height: 100%;
   object-fit: contain;
 }
+.modal-camera-stage.is-selfie video {
+  transform: scaleX(-1);
+}
 .try-composite {
   height: 340px;
   position: relative;
