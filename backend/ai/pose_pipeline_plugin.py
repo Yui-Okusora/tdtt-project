@@ -443,13 +443,13 @@ def _clean_subject_desc(desc: str) -> str:
     return re.sub(r"^(?:A|An|The)\s+", lambda m: m.group(0).lower(), text)
 
 
-def _strip_pose_location_bias(pose_text: str) -> str:
-    cleaned = re.sub(
-        r"\b(?:on the (?:left|right)|centered in frame|in the (?:foreground|background|center)|seated at a table)\b,?\s*",
-        "",
-        pose_text,
-        flags=re.IGNORECASE,
+def _strip_pose_location_bias(pose_text: str, preserve_group_positions: bool = False) -> str:
+    pattern = (
+        r"\bseated at a table\b,?\s*"
+        if preserve_group_positions
+        else r"\b(?:on the (?:left|right)|centered in frame|in the (?:foreground|background|center)|seated at a table)\b,?\s*"
     )
+    cleaned = re.sub(pattern, "", pose_text, flags=re.IGNORECASE)
     return re.sub(r"\s{2,}", " ", cleaned).strip(" ,.")
 
 
@@ -473,15 +473,31 @@ def build_qwen_prompt(analysis: dict, pose_json: dict, target_style: str | None 
         for desc in subject_descs
     ]
 
+    subject_count = len(cleaned_subjects)
+    is_group = subject_count > 1
+    subject_refs = (
+        [f"Subject {i + 1}" for i in range(subject_count)]
+        if is_group
+        else ["the subject"]
+    )
+    subjects_block = (
+        "; ".join(f"Subject {i + 1}: {desc}" for i, desc in enumerate(cleaned_subjects))
+        if is_group
+        else cleaned_subjects[0]
+    )
+
     bound_poses = [
-        _strip_pose_location_bias(_bind_subject_tokens(p, cleaned_subjects))
+        _strip_pose_location_bias(
+            _bind_subject_tokens(p, subject_refs),
+            preserve_group_positions=is_group,
+        )
         for p in pose_json.get("poses", [])
     ]
     bound_group = _strip_pose_location_bias(
-        _bind_subject_tokens(pose_json.get("group_prompt") or "", cleaned_subjects)
+        _bind_subject_tokens(pose_json.get("group_prompt") or "", subject_refs),
+        preserve_group_positions=is_group,
     )
 
-    subjects_block = "; ".join(cleaned_subjects)
     pose_block = " ".join(filter(None, [bound_group, *bound_poses])).strip()
 
     shot_label = str(pose_json.get("shot", "full body")).replace("_", " ")
@@ -508,12 +524,12 @@ def build_qwen_prompt(analysis: dict, pose_json: dict, target_style: str | None 
     has_conflict = any(re.search(rf"\b{re.escape(kw)}\b", hint_lower) for kw in conflicting_keywords)
     hint_suffix = f" ({placement_hint})" if (placement_hint and not has_conflict) else ""
 
-    subject_count = len(cleaned_subjects)
     subject_ref = "the subject" if subject_count == 1 else f"all {subject_count} subjects"
     count_clause = (
-        f" Include all {subject_count} subjects clearly without omitting or merging anyone."
-        if subject_count > 1
-        else ""
+        f" Include all {subject_count} subjects clearly without omitting, merging, or duplicating anyone; "
+        f"render strictly {subject_count} people total with no extra people."
+        if is_group
+        else " Render strictly 1 person total in the image; do not duplicate the subject or add any extra people."
     )
 
     if pose_support == "seated":
@@ -538,8 +554,8 @@ def build_qwen_prompt(analysis: dict, pose_json: dict, target_style: str | None 
         )
     else:
         placement_clause = (
-            f"Place {subject_ref} standing naturally on the open floor in Picture 1{hint_suffix} "
-            f"without standing on or altering furniture."
+            f"Place {subject_ref} naturally on the open floor in Picture 1{hint_suffix} "
+            f"in the exact posture from Picture 3 without altering furniture."
         )
 
     return (
