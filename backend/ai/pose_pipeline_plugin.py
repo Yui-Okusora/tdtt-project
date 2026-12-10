@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import os
+import random
 import re
 import time
 import uuid
@@ -999,6 +1000,66 @@ async def _fetch_pose_record(filename: str) -> tuple[str, dict[str, Any]]:
     return row[0], row[1]
 
 
+async def _count_preview_people(image_b64: str) -> int | None:
+    try:
+        img_bytes = base64.b64decode(image_b64)
+        result = await asyncio.to_thread(
+            extract_skeleton_from_bytes,
+            img_bytes,
+            model_name=config.yolo_pose_model,
+            device=config.yolo_pose_device,
+            max_people=4,
+        )
+        return int(result.get("raw_person_count", result.get("person_count", 0)))
+    except Exception as exc:
+        print(f"[PosePlugin Warn] Stage 2 person-count check skipped ({exc}).", flush=True)
+        return None
+
+
+def _expected_subject_count(analysis: dict[str, Any] | None) -> int:
+    if not isinstance(analysis, dict):
+        return 0
+    raw = analysis.get("subject_count")
+    try:
+        if raw is not None:
+            return max(0, int(raw))
+    except (TypeError, ValueError):
+        pass
+    descs = analysis.get("subject_descs")
+    return len(descs) if isinstance(descs, list) else 0
+
+
+async def _request_stage2_edit(
+    client: httpx.AsyncClient,
+    fabricated_prompt: str,
+    sample_params: dict[str, Any],
+    bg_jpg: bytes,
+    subj_jpg: bytes,
+    pose_jpg: bytes,
+    target_size: str,
+) -> str:
+    full_prompt = f"{fabricated_prompt} {json.dumps({'sample_params': sample_params})}"
+    files = [
+        ("image[]", ("background.jpg", bg_jpg, "image/jpeg")),
+        ("image[]", ("subject.jpg", subj_jpg, "image/jpeg")),
+        ("image[]", ("pose.jpg", pose_jpg, "image/jpeg")),
+    ]
+    data = {
+        "prompt": full_prompt,
+        "n": "1",
+        "size": target_size,
+        "response_format": "b64_json",
+    }
+    res = await client.post(
+        f"{config.router_url}/v1/images/edits",
+        data=data,
+        files=files,
+        timeout=900.0,
+    )
+    _raise_with_detail(res, "images/edits")
+    return res.json()["data"][0]["b64_json"]
+
+
 async def run_stage2_preview(
     bg_bytes: bytes,
     subj_bytes: bytes,
@@ -1030,6 +1091,7 @@ async def run_stage2_preview(
         analysis_sec = round(time.perf_counter() - t0, 3)
 
     fabricated_prompt = build_qwen_prompt(analysis, pose_metadata, target_style=effective_style)
+    expected_count = _expected_subject_count(analysis)
 
     bg_jpg, subj_jpg, pose_jpg, target_size = await asyncio.to_thread(
         _prepare_stage2_images, bg_bytes, subj_bytes, pose_image_path, max_edge
@@ -1039,30 +1101,38 @@ async def run_stage2_preview(
     if steps is not None:
         sample_params["sample_steps"] = steps
 
-    full_prompt = f"{fabricated_prompt} {json.dumps({'sample_params': sample_params})}"
-
-    files = [
-        ("image[]", ("background.jpg", bg_jpg, "image/jpeg")),
-        ("image[]", ("subject.jpg", subj_jpg, "image/jpeg")),
-        ("image[]", ("pose.jpg", pose_jpg, "image/jpeg")),
-    ]
-    data = {
-        "prompt": full_prompt,
-        "n": "1",
-        "size": target_size,
-        "response_format": "b64_json",
-    }
-
     t0 = time.perf_counter()
-    res = await client.post(
-        f"{config.router_url}/v1/images/edits",
-        data=data,
-        files=files,
-        timeout=900.0,
+    output_b64 = await _request_stage2_edit(
+        client, fabricated_prompt, sample_params, bg_jpg, subj_jpg, pose_jpg, target_size
     )
-    _raise_with_detail(res, "images/edits")
+
+    t_check = time.perf_counter()
+    if expected_count >= 1:
+        count_1 = await _count_preview_people(output_b64)
+        if count_1 is not None and count_1 != expected_count:
+            print(
+                f"[PosePlugin] Stage 2 person count mismatch for {selected_pose_filename}: "
+                f"expected={expected_count}, got={count_1}; retrying once.",
+                flush=True,
+            )
+            retry_params = {**sample_params, "seed": random.randint(1, 2**31 - 1)}
+            retry_b64 = await _request_stage2_edit(
+                client, fabricated_prompt, retry_params, bg_jpg, subj_jpg, pose_jpg, target_size
+            )
+            count_2 = await _count_preview_people(retry_b64)
+            if count_2 is not None:
+                diff_1 = abs(count_1 - expected_count)
+                diff_2 = abs(count_2 - expected_count)
+                if diff_2 < diff_1:
+                    output_b64 = retry_b64
+                print(
+                    f"[PosePlugin] Stage 2 retry count for {selected_pose_filename}: "
+                    f"attempt1={count_1} (diff={diff_1}), attempt2={count_2} (diff={diff_2}); "
+                    f"picked={'attempt2' if diff_2 < diff_1 else 'attempt1'}.",
+                    flush=True,
+                )
+    person_check_sec = round(time.perf_counter() - t_check, 3)
     generation_sec = round(time.perf_counter() - t0, 3)
-    output_b64 = res.json()["data"][0]["b64_json"]
 
     return Stage2PreviewResponse(
         selected_pose_filename=selected_pose_filename,
@@ -1070,6 +1140,7 @@ async def run_stage2_preview(
         timings_sec={
             "fallback_analysis": analysis_sec,
             "generation": generation_sec,
+            "person_check": person_check_sec,
             "total": round(time.perf_counter() - t_total, 3),
         },
         image_b64=output_b64,

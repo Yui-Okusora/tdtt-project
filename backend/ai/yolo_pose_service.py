@@ -169,6 +169,7 @@ def extract_skeleton_from_bytes(
         verbose=False,
     )
     persons: list[dict[str, Any]] = []
+    raw_person_count = 0
     if results:
         res0 = results[0]
         kps_obj = getattr(res0, "keypoints", None)
@@ -212,6 +213,7 @@ def extract_skeleton_from_bytes(
                     "keypoints": norm_kps,
                 })
 
+            raw_person_count = len(raw_entries)
             raw_entries.sort(key=lambda e: e["area"] * e["score"], reverse=True)
             selected = raw_entries[: max(1, min(4, int(max_people or 4)))]
             selected.sort(key=lambda e: _center_x(e["keypoints"]))
@@ -229,6 +231,7 @@ def extract_skeleton_from_bytes(
         "image_width": width,
         "image_height": height,
         "person_count": len(persons),
+        "raw_person_count": raw_person_count,
         "persons": persons,
         "bones": [
             {"from": a, "to": b, "id": f"{a}-{b}", "group": grp}
