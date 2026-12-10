@@ -7,6 +7,7 @@ import asyncio
 import base64
 import io
 import json
+import random
 import re
 import uuid
 from pathlib import Path
@@ -23,12 +24,15 @@ WANTED = {
     'normalize_to_jpeg_bytes', '_prepare_similarity_images', '_prepare_vlm_images', '_is_context_overflow',
     '_extract_expected_score', '_extract_expected_pct', '_choice_matches',
     '_bind_subject_tokens', '_strip_pose_location_bias', 'build_qwen_prompt',
+    '_prepare_stage2_images', 'compute_target_size',
+    '_count_preview_people', '_expected_subject_count', '_request_stage2_edit', 'run_stage2_preview',
     '_build_anchored_rag_query', 'retrieve_ranked_poses',
     'ensure_benchmark_table', '_timings_sec_to_ms', 'record_ai_benchmark',
     '_run_benchmarked_stage', 'get_benchmarks_endpoint',
     'validate_upload_endpoint', '_parse_coaching_json', 'generate_similarity_coaching_vlm',
     '_compute_hybrid_yolo_similarity', 'evaluate_capture_similarity',
     'SimilarityBreakdown', 'CaptureSimilarityResponse', 'ImageValidationResponse',
+    'Stage2PreviewResponse',
     'PoseSkeletonResponse', 'SkeletonValidateResponse',
     'evaluate_skeleton_alignment',
     '_raise_with_detail', 'preload_llama_model', 'ensure_model_ready',
@@ -54,7 +58,7 @@ from backend.ai.yolo_pose_service import (
 )
 
 context = {
-    'asyncio': asyncio, 'base64': base64, 'io': io, 'json': json, 're': re, 'uuid': uuid,
+    'asyncio': asyncio, 'base64': base64, 'io': io, 'json': json, 'random': random, 're': re, 'uuid': uuid,
     'Image': Image,
     'UnidentifiedImageError': __import__('PIL').UnidentifiedImageError,
     'HTTPException': HTTPException, 'File': lambda x: None, 'Form': lambda x: None,
@@ -738,11 +742,95 @@ async def test_yolo_skeleton_and_system1_validate():
     print('PASS YOLO skeleton geometry + compute_yolo_pose_score + System-1 per-bone validation')
 
 
+async def test_stage2_person_count_retry_and_best_deviation():
+    import tempfile
+    img_bytes = make_image(256, 256)
+    with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp:
+        tmp.write(img_bytes)
+        pose_path = tmp.name
+
+    orig_fetch = context.get('_fetch_pose_record')
+    orig_client = context.get('get_http_client')
+    orig_extract = context.get('extract_skeleton_from_bytes')
+
+    async def fake_fetch(filename):
+        return pose_path, {'support': 'ground', 'shot': 'full_body', 'angle': 'eye_level', 'poses': []}
+
+    async def run_case(sequence_b64_and_counts):
+        calls = []
+
+        class Client:
+            async def post(self, url, data=None, files=None, timeout=None):
+                idx = len(calls)
+                calls.append(data)
+                b64, _ = sequence_b64_and_counts[idx]
+                return Response(200, {'data': [{'b64_json': b64}]})
+
+        counts_by_b64 = {b64: cnt for b64, cnt in sequence_b64_and_counts}
+
+        def fake_extract(raw_bytes, **kwargs):
+            b64 = base64.b64encode(raw_bytes).decode()
+            cnt = counts_by_b64[b64]
+            return {'person_count': min(4, cnt), 'raw_person_count': cnt, 'persons': []}
+
+        context['_fetch_pose_record'] = fake_fetch
+        context['get_http_client'] = lambda: Client()
+        context['extract_skeleton_from_bytes'] = fake_extract
+
+        res = await context['run_stage2_preview'](
+            img_bytes,
+            img_bytes,
+            'pose_05.jpg',
+            analysis={
+                'bg_desc': 'park',
+                'placement_hint': '',
+                'subject_count': 4,
+                'subject_descs': ['a woman', 'a woman', 'a man', 'a woman'],
+            },
+        )
+        return res, calls
+
+    try:
+        b1 = base64.b64encode(b'attempt-1').decode()
+        b2 = base64.b64encode(b'attempt-2').decode()
+
+        # 1. Exact match on first try -> no retry
+        res_ok, calls_ok = await run_case([(b1, 4)])
+        assert len(calls_ok) == 1
+        assert res_ok.image_b64 == b1
+
+        # 2. Retry once: attempt1=6 (diff=2), attempt2=5 (diff=1) -> picks attempt2
+        res_better, calls_better = await run_case([(b1, 6), (b2, 5)])
+        assert len(calls_better) == 2
+        assert res_better.image_b64 == b2
+        assert '"seed":' in calls_better[1]['prompt']
+
+        # 3. Retry once: attempt1=5 (diff=1), attempt2=6 (diff=2) -> keeps attempt1
+        res_keep, calls_keep = await run_case([(b1, 5), (b2, 6)])
+        assert len(calls_keep) == 2
+        assert res_keep.image_b64 == b1
+
+        # 4. Retry once: attempt1=3 (diff=1), attempt2=4 (diff=0) -> picks attempt2
+        res_fixed, calls_fixed = await run_case([(b1, 3), (b2, 4)])
+        assert len(calls_fixed) == 2
+        assert res_fixed.image_b64 == b2
+    finally:
+        if orig_fetch is not None:
+            context['_fetch_pose_record'] = orig_fetch
+        if orig_client is not None:
+            context['get_http_client'] = orig_client
+        if orig_extract is not None:
+            context['extract_skeleton_from_bytes'] = orig_extract
+        Path(pose_path).unlink(missing_ok=True)
+    print('PASS Stage-2 YOLO person-count check: max 1 retry and picks smallest deviation')
+
+
 if __name__ == '__main__':
     asyncio.run(test_validation())
     asyncio.run(test_similarity_retry_and_model_readiness())
     asyncio.run(test_similarity_gates())
     test_build_qwen_prompt()
+    asyncio.run(test_stage2_person_count_retry_and_best_deviation())
     asyncio.run(test_model_readiness_is_single_flight())
     asyncio.run(test_router_busy_is_preserved())
     asyncio.run(test_retrieve_ranked_poses_keeps_full_top_k_when_below_threshold())
