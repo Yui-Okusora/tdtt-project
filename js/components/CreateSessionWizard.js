@@ -96,7 +96,7 @@ function uploadStep() {
         ${uploadTile("group", "Ảnh của nhóm", `Ảnh toàn thân đủ ${state.people} người`, state.groupPhoto)}</div>
       <div class="px-demo-summary ${ready ? "is-valid" : loading ? "is-loading" : ""}" role="status" aria-live="polite" ${loading ? 'aria-busy="true"' : ""}>${loading ? `<span class="px-ai-pulse-dot" aria-hidden="true"></span>` : iconMarkup(ready ? "checkbox" : "sparkles")}<span>${safe(message)}</span></div>
       
-      <div class="px-upload-note"><span>JPG/PNG/WebP/AVIF · tối đa 10 MB · cạnh ngắn tối thiểu 480px. Kết quả nội dung do AI đánh giá, không phải mô phỏng.</span></div>
+      <div class="px-upload-note"><span>JPG/PNG/WebP/AVIF · tối đa 10 MB · cạnh ngắn tối thiểu 480px.</span></div>
       <div class="px-stage-footer">${TextButton({ label: "Quay lại", action: "wizard-back" })}${PrimaryButton({ label: state.analyzing ? "AI đang phân tích…" : "Gợi ý tư thế", action: "request-suggestions", icon: "sparkles", disabled: !ready || state.analyzing || state.isUploading.background || state.isUploading.group })}</div>
     `,
   });
