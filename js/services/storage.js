@@ -43,7 +43,39 @@ function readLocal(name, fallback = []) {
 }
 function writeLocal(name, value) { localStorage.setItem(name, JSON.stringify(value)); }
 
-export async function readAlbums(owner = "guest") {
+const IMAGES_API = "./api/images";
+
+async function apiRequest(path = "", { method = "GET", body } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const response = await fetch(`${IMAGES_API}${path}`, {
+      method,
+      credentials: "same-origin",
+      headers: body !== undefined ? { "Content-Type": "application/json" } : {},
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(payload.message || `Lỗi máy chủ (${response.status}).`);
+      error.status = response.status;
+      throw error;
+    }
+    return payload;
+  } catch (error) {
+    if (error.name === "AbortError") throw new Error("Yêu cầu lưu ảnh hết thời gian xử lý.");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function readAlbums(owner = "guest", { remote = false } = {}) {
+  if (remote) {
+    const payload = await apiRequest("", { method: "GET" });
+    return Array.isArray(payload.albums) ? payload.albums : [];
+  }
   let dbAlbums = [];
   try { dbAlbums = await dbTransaction(owner, "read"); }
   catch { /* fallback cache is still accessible */ }
@@ -53,8 +85,24 @@ export async function readAlbums(owner = "guest") {
   return [...all.values()].filter((album) => !deleted.has(album.id))
     .sort((a, b) => b.createdAt - a.createdAt);
 }
-export async function storeAlbum(album, owner = "guest") {
-  if (!album?.id) throw new Error("Album ID is required");
+export async function storeAlbum(album, owner = "guest", { remote = false } = {}) {
+  if (!album?.id && !remote) throw new Error("Album ID is required");
+  if (remote) {
+    const dataUrl = album?.photos?.[0];
+    if (!dataUrl) throw new Error("Không có dữ liệu ảnh để lưu.");
+    const payload = await apiRequest("", {
+      method: "POST",
+      body: {
+        title: album.title,
+        people: album.people,
+        style: album.style,
+        poseId: album.poseId,
+        poseTitle: album.poseTitle,
+        dataUrl,
+      },
+    });
+    return payload.album;
+  }
   try { await dbTransaction(owner, "put", album); }
   catch {
     const all = new Map(readLocal(backupName(owner)).map((item) => [item.id, item]));
@@ -62,8 +110,13 @@ export async function storeAlbum(album, owner = "guest") {
     writeLocal(backupName(owner), [...all.values()]);
   }
   writeLocal(tombstoneName(owner), readLocal(tombstoneName(owner)).filter((id) => id !== album.id));
+  return album;
 }
-export async function deleteAlbum(id, owner = "guest") {
+export async function deleteAlbum(id, owner = "guest", { remote = false } = {}) {
+  if (remote) {
+    await apiRequest(`/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return;
+  }
   // Tombstone hides an album even when an IndexedDB deletion fails mid-transaction.
   const dead = new Set(readLocal(tombstoneName(owner)));
   dead.add(id);

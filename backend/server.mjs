@@ -3,6 +3,7 @@ import { createPool } from "./pool.mjs";
 import { createMailer } from "./mailer.mjs";
 import { createAuthHandler } from "./auth.mjs";
 import { createAiProxy } from "./ai-proxy.mjs";
+import { createImagesHandler } from "./images.mjs";
 import { createRequestHandler } from "./http-app.mjs";
 import { hashSessionToken } from "./security.mjs";
 import { checkSecrets, HOST, PORT } from "./env.mjs";
@@ -14,6 +15,7 @@ if (process.env.NODE_ENV === "production" && !process.env.APP_ORIGIN?.startsWith
 const pool = await createPool();
 const mail = await createMailer();
 const auth = createAuthHandler({ pool, mail, secret: process.env.OTP_SECRET });
+const images = createImagesHandler({ pool });
 const requireAIAuth = process.env.AI_REQUIRE_AUTH === "1" ||
   (process.env.NODE_ENV === "production" && process.env.AI_REQUIRE_AUTH !== "0");
 const ai = createAiProxy({
@@ -30,7 +32,7 @@ const ai = createAiProxy({
     return result.rows.length > 0;
   },
 });
-const server = http.createServer(createRequestHandler({ auth, ai, pool }));
+const server = http.createServer(createRequestHandler({ auth, ai, images, pool }));
 server.headersTimeout = 15_000;
 server.requestTimeout = 120_000;
 server.keepAliveTimeout = 5_000;

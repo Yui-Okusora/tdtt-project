@@ -335,6 +335,7 @@ function showAuthView(view) {
 const signupValidator = createSignupValidation();
 /** Local album namespace for each account / browser-guest session. */
 function albumOwner() { return state.user?.id || "guest"; }
+function isRemoteLibrary() { return Boolean(state.user && !state.user.guest); }
 function persistSession({ syncMedia = false, replaceHash = true } = {}) {
   if (!state.user) return;
   syncUrlHash(state.page, state.wizardStep, { replace: replaceHash });
@@ -1201,7 +1202,7 @@ async function refreshLibrary() {
   state.libraryLoading = true;
   render();
   try {
-    const albums = await readAlbums(albumOwner());
+    const albums = await readAlbums(albumOwner(), { remote: isRemoteLibrary() });
     if (state.page === "library" && state.libraryToken === token)
       state.albums = albums;
   } catch (error) {
@@ -1245,7 +1246,7 @@ async function approve() {
       photos: [state.capturedPhoto],
     };
   try {
-    await storeAlbum(album, albumOwner());
+    await storeAlbum(album, albumOwner(), { remote: isRemoteLibrary() });
     state.capturedPhoto = null;
     state.photoTitle = "";
     state.similarityResult = null;
@@ -1254,7 +1255,11 @@ async function approve() {
     navigate("library");
   } catch (error) {
     console.error(error);
-    toast("Không thể lưu ảnh, hãy kiểm tra bộ nhớ thiết bị.");
+    toast(
+      isRemoteLibrary()
+        ? error.message || "Không thể lưu ảnh lên máy chủ."
+        : "Không thể lưu ảnh, hãy kiểm tra bộ nhớ thiết bị.",
+    );
   } finally {
     state.busy = false;
     if (state.page === "result") render();
@@ -1576,10 +1581,15 @@ $("#modalRoot").addEventListener("click", async (event) => {
       downloadAlbum(button.dataset.id);
       break;
     case "confirm-delete":
-      await deleteAlbum(button.dataset.id, albumOwner());
-      modalClose();
-      toast("Đã xóa ảnh.");
-      refreshLibrary();
+      try {
+        await deleteAlbum(button.dataset.id, albumOwner(), { remote: isRemoteLibrary() });
+        modalClose();
+        toast("Đã xóa ảnh.");
+        refreshLibrary();
+      } catch (error) {
+        console.error(error);
+        toast(error.message || "Không thể xóa ảnh.");
+      }
       break;
   }
 });

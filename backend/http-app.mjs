@@ -120,7 +120,7 @@ export async function serveFrontend(req, res, path, root = ROOT) {
   }
 }
 
-export function createRequestHandler({ auth, ai, pool }) {
+export function createRequestHandler({ auth, ai, images, pool }) {
   return async (req, res) => {
     addSecurityHeaders(res);
     let path;
@@ -148,6 +148,9 @@ export function createRequestHandler({ auth, ai, pool }) {
         return res.end(req.method === "HEAD" ? undefined : JSON.stringify({ status: "ready", database: "ok" }));
       }
       if (path.startsWith("/api/auth/")) return await auth(req, res, path);
+      if (images && (path === "/api/images" || path.startsWith("/api/images/"))) {
+        return await images(req, res, path);
+      }
       if (path === "/api/v1" || path.startsWith("/api/v1/")) return await ai(req, res);
       if (path.startsWith("/api/")) return jsonError(res, 404, "API không tồn tại.");
       return await serveFrontend(req, res, path);
