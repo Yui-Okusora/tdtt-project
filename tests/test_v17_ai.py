@@ -407,8 +407,30 @@ def test_build_qwen_prompt():
     assert 'mid-air' in p_air
     assert 'holding a sunhat' in p_air
     assert 'open sand' not in p_air  # conflicting 'standing' verb removed
+    assert p_air.count('a woman holding a sunhat') == 1
+    assert 'the subject jumping mid-air' in p_air
+    assert 'strictly 1 person total' in p_air
+    assert 'do not duplicate the subject' in p_air
 
-    # Ground support + sofa landmark in placement_hint must NOT be stripped, and multi-subject uses plural
+    # Ground sitting/kneeling pose must NOT force 'standing naturally'
+    p_sit_ground = build(
+        analysis={
+            'bg_desc': 'stone courtyard at night',
+            'placement_hint': '',
+            'subject_descs': ['a young man in a black tuxedo'],
+        },
+        pose_json={
+            'support': 'ground',
+            'shot': 'full_body',
+            'angle': 'eye_level',
+            'poses': ['{subject_1} sitting cross-legged on the ground, on the left'],
+        },
+    )
+    assert 'standing naturally' not in p_sit_ground
+    assert 'on the left' not in p_sit_ground  # solo pose still strips edge bias
+    assert 'strictly 1 person total' in p_sit_ground
+
+    # Ground support + sofa landmark in placement_hint must NOT be stripped, and multi-subject uses Subject N + preserves spatial cues
     p_group = build(
         analysis={
             'bg_desc': 'bright living room',
@@ -419,14 +441,21 @@ def test_build_qwen_prompt():
             'support': 'ground',
             'shot': 'full_body',
             'angle': 'eye_level',
-            'group_prompt': '{subject_1} and {subject_2} leaning slightly together',
+            'group_prompt': '{subject_1} on the left and {subject_2} on the right, seated at a table leaning slightly together',
             'poses': [],
         },
     )
     assert 'next to the sofa' in p_group
     assert 'all 2 subjects' in p_group
     assert 'Include all 2 subjects clearly' in p_group
-    print('PASS Stage-2 prompt: airborne, hands_occupied precision, placement_hint conflict, multi-subject')
+    assert 'Subject 1: a man in white shirt; Subject 2: a woman in blue dress' in p_group
+    assert p_group.count('a man in white shirt') == 1
+    assert p_group.count('a woman in blue dress') == 1
+    assert 'Subject 1 on the left and Subject 2 on the right' in p_group
+    assert 'seated at a table' not in p_group
+    assert 'strictly 2 people total with no extra people' in p_group
+    assert 'without omitting, merging, or duplicating anyone' in p_group
+    print('PASS Stage-2 prompt: airborne, hands_occupied precision, placement_hint conflict, multi-subject, anti-duplication')
 
 
 async def test_model_readiness_is_single_flight():
