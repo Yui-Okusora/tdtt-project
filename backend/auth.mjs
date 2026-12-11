@@ -4,6 +4,7 @@ import {
   newSessionToken, hashSessionToken,
 } from "./security.mjs";
 import { sameOrigin } from "./request-guards.mjs";
+import { clientIp, recordAudit } from "./audit.mjs";
 
 const COOKIE = "poseximi_session";
 const SESSION_AGE = 7 * 86400;
@@ -156,7 +157,7 @@ export function createAuthHandler({ pool, mail, secret, now = () => new Date() }
     throw new Error("OTP_SECRET không hợp lệ.");
   const limits = new Map();
   function throttle(req, action) {
-    const key = `${req.socket.remoteAddress || "unknown"}:${action}`;
+    const key = `${clientIp(req) || "unknown"}:${action}`;
     const limit = action === "login" ? 10 : 20;
     const moment = now().getTime();
     let state = limits.get(key);
@@ -207,6 +208,7 @@ export function createAuthHandler({ pool, mail, secret, now = () => new Date() }
         throw error;
       }
       await issueCode(pool, mail, secret, inserted.rows[0], "verify", now());
+      await recordAudit(pool, { req, userId: inserted.rows[0].user_id, action: "auth.register", status: 201, path: "/api/auth/register" });
       return response(res, 201, { message: "Tài khoản đã được tạo. Hãy kiểm tra email và nhập mã xác nhận.", email });
     }
 
@@ -220,9 +222,10 @@ export function createAuthHandler({ pool, mail, secret, now = () => new Date() }
         const valid = await consumeCode(db, user.user_id, "email_verification_codes", "code_hash", "verify", String(body.code), secret, now());
         if (!valid) return false;
         await db.query("UPDATE users SET is_verified=TRUE WHERE user_id=$1", [user.user_id]);
-        return true;
+        return user.user_id;
       });
       if (!result) throw new ApiError(400, "Mã không đúng, đã hết hạn hoặc đã dùng. Hãy yêu cầu mã mới.");
+      await recordAudit(pool, { req, userId: result, action: "auth.verify_email", status: 200, path: "/api/auth/verify-email" });
       return response(res, 200, { message: "Email đã xác nhận. Bạn có thể đăng nhập." });
     }
 
@@ -261,9 +264,10 @@ export function createAuthHandler({ pool, mail, secret, now = () => new Date() }
         if (!valid) return false;
         await db.query("UPDATE users SET password_hash=$2, failed_login_attempts=0 WHERE user_id=$1", [user.user_id, newHash]);
         await db.query("DELETE FROM user_sessions WHERE user_id=$1", [user.user_id]);
-        return true;
+        return user.user_id;
       });
       if (!result) throw new ApiError(400, "Mã đặt lại mật khẩu không đúng, đã hết hạn hoặc đã dùng.");
+      await recordAudit(pool, { req, userId: result, action: "auth.reset_password", status: 200, path: "/api/auth/reset-password" });
       return response(res, 200, { message: "Mật khẩu đã thay đổi. Hãy đăng nhập lại." });
     }
 
@@ -278,18 +282,37 @@ export function createAuthHandler({ pool, mail, secret, now = () => new Date() }
       const valid = await verifyPassword(password, user?.password_hash);
       if (!user || !valid) {
         if (user) await pool.query("UPDATE users SET failed_login_attempts=failed_login_attempts+1 WHERE user_id=$1", [user.user_id]);
+        await recordAudit(pool, {
+          req,
+          userId: user?.user_id || null,
+          action: "auth.login.fail",
+          status: 401,
+          path: "/api/auth/login",
+          meta: { reason: user ? "bad_password" : "unknown_identity" },
+        });
         throw new ApiError(401, "Tên đăng nhập hoặc mật khẩu không chính xác.");
       }
-      if (!user.is_verified) throw new ApiError(403, "Hãy xác nhận email trước khi đăng nhập.", "EMAIL_NOT_VERIFIED", { email: user.email });
+      if (!user.is_verified) {
+        await recordAudit(pool, {
+          req,
+          userId: user.user_id,
+          action: "auth.login.blocked",
+          status: 403,
+          path: "/api/auth/login",
+          meta: { reason: "email_not_verified" },
+        });
+        throw new ApiError(403, "Hãy xác nhận email trước khi đăng nhập.", "EMAIL_NOT_VERIFIED", { email: user.email });
+      }
       const token = newSessionToken();
       await pool.query(
         `INSERT INTO user_sessions (user_id,refresh_token_hash,user_agent,ip_address,expires_at)
          VALUES ($1,$2,$3,$4,$5)`,
         [user.user_id, hashSessionToken(token), String(req.headers["user-agent"] || "").slice(0, 2048) || null,
-          (req.socket.remoteAddress || "").slice(0, 45) || null, new Date(now().getTime() + SESSION_AGE * 1000)],
+          (clientIp(req) || "").slice(0, 45) || null, new Date(now().getTime() + SESSION_AGE * 1000)],
       );
       await pool.query("UPDATE users SET last_login_at=NOW(), failed_login_attempts=0 WHERE user_id=$1", [user.user_id]);
       sessionCookie(res, token);
+      await recordAudit(pool, { req, userId: user.user_id, action: "auth.login.ok", status: 200, path: "/api/auth/login" });
       return response(res, 200, { user: publicUser(user) });
     }
 
@@ -297,6 +320,7 @@ export function createAuthHandler({ pool, mail, secret, now = () => new Date() }
       const token = cookie(req, COOKIE);
       if (token && token.length <= 200) await pool.query("DELETE FROM user_sessions WHERE refresh_token_hash=$1", [hashSessionToken(token)]);
       sessionCookie(res, "", true);
+      await recordAudit(pool, { req, action: "auth.logout", status: 200, path: "/api/auth/logout" });
       return response(res, 200, { message: "Đã đăng xuất." });
     }
     throw new ApiError(404, "API không tồn tại.");
@@ -306,6 +330,15 @@ export function createAuthHandler({ pool, mail, secret, now = () => new Date() }
     try { await run(req, res, path.slice("/api/auth/".length)); }
     catch (error) {
       if (!(error instanceof ApiError)) console.error("Auth handler error:", error);
+      else if ([403, 429].includes(error.status)) {
+        await recordAudit(pool, {
+          req,
+          action: error.status === 429 ? "security.rate_limited" : "security.origin_blocked",
+          status: error.status,
+          path,
+          meta: error.code ? { code: error.code } : {},
+        });
+      }
       if (!res.headersSent) response(res, error.status || 500, {
         message: error instanceof ApiError ? error.message : "Có lỗi máy chủ.",
         ...(error.code ? { code: error.code } : {}),

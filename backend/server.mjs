@@ -19,6 +19,7 @@ const images = createImagesHandler({ pool });
 const requireAIAuth = process.env.AI_REQUIRE_AUTH === "1" ||
   (process.env.NODE_ENV === "production" && process.env.AI_REQUIRE_AUTH !== "0");
 const ai = createAiProxy({
+  pool,
   authorize: async (req, path) => {
     if (path === "/api/v1/health" || !requireAIAuth) return true;
     const session = (req.headers.cookie || "").split(";").map((part) => part.trim())
