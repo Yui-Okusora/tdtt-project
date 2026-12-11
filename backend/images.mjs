@@ -4,6 +4,7 @@ import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { jsonError, sameOrigin } from "./request-guards.mjs";
 import { hashSessionToken } from "./security.mjs";
+import { recordAudit } from "./audit.mjs";
 
 const DEFAULT_STORAGE_DIR = fileURLToPath(new URL("./uploads/user-images", import.meta.url));
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -129,11 +130,13 @@ export function createImagesHandler({
   return async (req, res, path) => {
     try {
       if (["POST", "DELETE", "PUT", "PATCH"].includes(req.method) && !sameOrigin(req)) {
+        await recordAudit(pool, { req, action: "security.origin_blocked", status: 403, path });
         return jsonError(res, 403, "Yêu cầu từ nguồn không hợp lệ.");
       }
 
       const user = await authenticateUser(req, pool);
       if (!user) {
+        await recordAudit(pool, { req, action: "image.unauthorized", status: 401, path });
         return jsonError(res, 401, "Vui lòng đăng nhập để sử dụng thư viện.");
       }
 
@@ -195,6 +198,14 @@ export function createImagesHandler({
                 poseTitle,
               ],
             );
+            await recordAudit(pool, {
+              req,
+              userId: user.user_id,
+              action: "image.upload",
+              status: 201,
+              path,
+              meta: { imageId, mimeType, bytes: buffer.length },
+            });
             return sendJson(res, 201, { album: toAlbumDto(inserted.rows[0]) });
           } catch (dbErr) {
             await unlink(filePath).catch(() => {});
@@ -262,6 +273,14 @@ export function createImagesHandler({
         const filePath = safeStoragePath(baseDir, row.storage_key);
         await unlink(filePath).catch((err) => {
           if (err.code !== "ENOENT") console.error("Failed to unlink image:", err.message);
+        });
+        await recordAudit(pool, {
+          req,
+          userId: user.user_id,
+          action: "image.delete",
+          status: 200,
+          path,
+          meta: { imageId },
         });
         return sendJson(res, 200, { ok: true, id: imageId });
       }

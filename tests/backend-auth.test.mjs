@@ -17,6 +17,7 @@ class MemoryPool {
     this.sessions = [];
     this.email_verification_codes = [];
     this.password_reset_tokens = [];
+    this.audit_logs = [];
   }
   async connect() { return { query: (...args) => this.query(...args), release() {} }; }
   async query(sql, p = []) {
@@ -105,6 +106,10 @@ class MemoryPool {
     if (statement.startsWith("SELECT u.user_id, u.email, u.username, u.is_verified FROM user_sessions")) {
       const session = this.sessions.find((s) => s.refresh_token_hash === p[0] && s.expires_at > this.clock.value);
       return rows(this.users.filter((u) => u.user_id === session?.user_id && u.is_verified));
+    }
+    if (statement.startsWith("INSERT INTO audit_logs")) {
+      this.audit_logs.push({ user_id: p[0], action: p[1], status: p[2], ip_address: p[3], user_agent: p[4], path: p[5], meta: JSON.parse(p[6]) });
+      return rows();
     }
     throw new Error(`Unmocked SQL: ${statement}`);
   }

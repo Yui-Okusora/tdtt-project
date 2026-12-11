@@ -17,6 +17,7 @@ class MemoryImagesPool {
     this.users = users;
     this.sessions = sessions;
     this.user_images = [];
+    this.audit_logs = [];
   }
   async query(sql, p = []) {
     const statement = sql.trim().replace(/\s+/g, " ");
@@ -63,6 +64,10 @@ class MemoryImagesPool {
       if (idx === -1) return { rows: [] };
       const [removed] = this.user_images.splice(idx, 1);
       return { rows: [{ storage_key: removed.storage_key }] };
+    }
+    if (statement.startsWith("INSERT INTO audit_logs")) {
+      this.audit_logs.push({ user_id: p[0], action: p[1], status: p[2], ip_address: p[3], user_agent: p[4], path: p[5], meta: JSON.parse(p[6]) });
+      return { rows: [] };
     }
     throw new Error(`Unmocked SQL: ${statement}`);
   }

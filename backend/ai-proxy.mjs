@@ -1,6 +1,7 @@
 import http from "node:http";
 import https from "node:https";
 import { AI_METHODS, jsonError, sameOrigin } from "./request-guards.mjs";
+import { recordAudit } from "./audit.mjs";
 
 const DEFAULT_AI_URL = "http://127.0.0.1:8001";
 const PROXY_TIMEOUT_MS = 900_000;
@@ -22,6 +23,7 @@ export function createAiProxy({
   maxBodyBytes = DEFAULT_BODY_LIMIT,
   maxConcurrent = Number(process.env.AI_MAX_CONCURRENT || 34),
   authorize = async () => true,
+  pool = null,
 } = {}) {
   const target = new URL(aiBaseUrl);
   if (!["http:", "https:"].includes(target.protocol) || target.username || target.password || target.search || target.hash) {
@@ -44,7 +46,10 @@ export function createAiProxy({
     if (!method) return jsonError(res, 404, "API không tồn tại.");
     if (req.method !== method) return jsonError(res, 405, "Phương thức không được hỗ trợ.", { Allow: method });
     if (method === "POST") {
-      if (!sameOrigin(req)) return jsonError(res, 403, "Origin không hợp lệ.");
+      if (!sameOrigin(req)) {
+        await recordAudit(pool, { req, action: "security.origin_blocked", status: 403, path: pathname });
+        return jsonError(res, 403, "Origin không hợp lệ.");
+      }
       if (!/^multipart\/form-data\s*;/i.test(req.headers["content-type"] || "")) {
         return jsonError(res, 415, "AI API chỉ nhận multipart/form-data.");
       }
@@ -54,12 +59,16 @@ export function createAiProxy({
       }
     }
     try {
-      if (!(await authorize(req, pathname))) return jsonError(res, 401, "Cần đăng nhập để sử dụng AI.");
+      if (!(await authorize(req, pathname))) {
+        await recordAudit(pool, { req, action: "ai.unauthorized", status: 401, path: pathname });
+        return jsonError(res, 401, "Cần đăng nhập để sử dụng AI.");
+      }
     } catch (e) {
       console.error("AI authorization failed:", e.message);
       return jsonError(res, 503, "Tạm thời không xác minh được phiên đăng nhập.");
     }
     if (inFlight >= maxConcurrent) {
+      await recordAudit(pool, { req, action: "ai.busy", status: 503, path: pathname, meta: { inFlight, maxConcurrent } });
       return jsonError(
         res,
         503,
