@@ -43,7 +43,7 @@ export async function imageSourceToBlob(source) {
   }
   if (source.startsWith("data:")) {
     const commaIdx = source.indexOf(",");
-    if (commaIdx === -1) throw new AIBackendError("Dữ liệu ảnh base64 không hợp lệ.");
+    if (commaIdx === -1) throw new AIBackendError("Dữ liệu ảnh không hợp lệ.");
     const header = source.slice(5, commaIdx);
     const mime = header.split(";")[0] || "image/jpeg";
     const binary = atob(source.slice(commaIdx + 1));
@@ -52,13 +52,13 @@ export async function imageSourceToBlob(source) {
     return new Blob([bytes], { type: mime });
   }
   const res = await fetch(source);
-  if (!res.ok) throw new AIBackendError(`Không tải được ảnh tham chiếu (${res.status}).`);
+  if (!res.ok) throw new AIBackendError("Không tải được ảnh tham chiếu.");
   return await res.blob();
 }
 
 function b64ToImageDataUrl(b64) {
   if (typeof b64 !== "string" || !b64.trim()) {
-    throw new AIBackendError("API không trả về dữ liệu ảnh hợp lệ.");
+    throw new AIBackendError("Chưa thể tạo ảnh xem trước. Vui lòng thử lại.");
   }
   if (b64.startsWith("data:image/")) return b64;
   const mime = b64.startsWith("iVBOR")
@@ -67,6 +67,25 @@ function b64ToImageDataUrl(b64) {
       ? "image/webp"
       : "image/jpeg";
   return `data:${mime};base64,${b64}`;
+}
+
+function formatUserAiError(status, code, retryAfter) {
+  if (status === 503 && (code === "AI_BUSY" || !code)) {
+    return `Hệ thống AI đang bận. Vui lòng thử lại${retryAfter ? ` sau ${retryAfter} giây` : " sau ít phút"}.`;
+  }
+  if (status === 401) {
+    return "Vui lòng đăng nhập để tiếp tục sử dụng.";
+  }
+  if (status === 413) {
+    return "Ảnh tải lên quá lớn. Vui lòng chọn ảnh nhỏ hơn.";
+  }
+  if (status === 422) {
+    return "Ảnh đầu vào chưa phù hợp. Vui lòng thử lại với ảnh khác.";
+  }
+  if (status === 504) {
+    return "Hệ thống xử lý quá lâu. Vui lòng thử lại sau.";
+  }
+  return "Hệ thống AI tạm thời gặp sự cố. Vui lòng thử lại sau.";
 }
 
 async function postFormData(endpoint, formData, { signal, timeoutMs = 180_000 } = {}) {
@@ -100,24 +119,12 @@ async function postFormData(endpoint, formData, { signal, timeoutMs = 180_000 } 
       const detail = data?.detail ?? data;
       const code = detail?.code ?? data?.code;
       const retryAfter = response.headers.get("Retry-After");
-      const isBusy = response.status === 503 && (code === "AI_BUSY" || !code);
-      const upstreamMessage =
-        (typeof detail === "object" && detail?.message) ||
-        (typeof detail === "string" && detail) ||
-        data?.message;
-      const msg = isBusy
-        ? `${upstreamMessage || "AI đang bận."} Vui lòng thử lại${retryAfter ? ` sau ${retryAfter} giây` : " sau ít phút"}.`
-        : upstreamMessage ||
-        (response.status === 404
-          ? `Endpoint AI chưa được kết nối (${endpoint}).`
-          : response.status === 502
-            ? "Dịch vụ AI backend chưa khởi động hoặc gặp lỗi kết nối."
-            : `Backend AI phản hồi mã HTTP ${response.status}.`);
+      const msg = formatUserAiError(response.status, code, retryAfter);
       throw new AIBackendError(msg, { status: response.status, detail });
     }
 
     if (!data || typeof data !== "object") {
-      throw new AIBackendError("Backend AI trả về dữ liệu không hợp lệ.");
+      throw new AIBackendError("Hệ thống xử lý chưa hoàn tất. Vui lòng thử lại.");
     }
     return data;
   } catch (error) {
@@ -129,7 +136,7 @@ async function postFormData(endpoint, formData, { signal, timeoutMs = 180_000 } 
       throw new DOMException("Đã hủy thao tác.", "AbortError");
     }
     throw new AIBackendError(
-      "Không kết nối được API AI. Hãy kiểm tra backend Node.js và dịch vụ Python FastAPI.",
+      "Không thể kết nối tới hệ thống. Vui lòng kiểm tra mạng và thử lại.",
     );
   } finally {
     clearTimeout(timer);

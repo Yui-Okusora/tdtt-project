@@ -480,3 +480,78 @@ test("Stage-3 client guard rejects empty-scene scores, enforces 78% / pose 70%, 
   state.capturedPhoto = null;
   state.poseId = null;
 });
+
+test("UI and client errors hide backend technical logs and internal model names", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalBaseUrl = API_CONFIG.baseUrl;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    API_CONFIG.baseUrl = originalBaseUrl;
+    state.isUploading = { background: false, group: false };
+    state.aiValidation = { background: null, group: null };
+    state.similarityLoading = false;
+    state.similarityResult = null;
+    state.similarityError = null;
+    state.capturedPhoto = null;
+    state.poseId = null;
+  });
+
+  API_CONFIG.baseUrl = "http://mock-gateway";
+  for (const [status, detail] of [
+    [500, { message: "[vlm] Router 500: traceback from FastAPI System-1" }],
+    [502, { message: "Unable to load model qwen-3.5-9b-vision", code: "AI_BACKEND_UNAVAILABLE" }],
+    [503, { message: "GPU request queue is full", code: "AI_BUSY" }],
+  ]) {
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail }), {
+        status,
+        headers: { "Retry-After": "2", "Content-Type": "application/json" },
+      });
+
+    await assert.rejects(
+      fetchPoseCandidates({
+        backgroundImage: TINY_PNG_DATA_URL,
+        peopleImage: TINY_PNG_DATA_URL,
+        people: 1,
+      }),
+      (error) => {
+        assert.equal(error.status, status);
+        assert.doesNotMatch(
+          error.message,
+          /HTTP|Backend AI|Router|VLM|System-1|YOLO|FastAPI|Node\.js|qwen|GPU/i,
+        );
+        if (status === 503) assert.match(error.message, /2 giây/);
+        return true;
+      },
+    );
+  }
+
+  // Wizard loading state should not expose SYSTEM-1
+  state.wizardStep = 3;
+  state.backgroundPhoto = TINY_PNG_DATA_URL;
+  state.isUploading = { background: true, group: false };
+  const wizardHtml = CreateSessionWizard();
+  assert.doesNotMatch(wizardHtml, /SYSTEM-1|VLM|YOLO/i);
+
+  // Result loading, scored, and fallback states should not expose SYSTEM-1, VLM, YOLO, or STAGE 3
+  state.poseId = "duo-side";
+  state.capturedPhoto = TINY_PNG_DATA_URL;
+  state.similarityLoading = true;
+  assert.doesNotMatch(renderResult(), /SYSTEM-1|VLM|YOLO|STAGE 3/i);
+
+  state.similarityLoading = false;
+  state.similarityResult = {
+    similarity_score: 60,
+    passed: false,
+    threshold: 78,
+    has_person: true,
+    subject_count_match: true,
+    gate_reason: "pose_below_minimum",
+    breakdown: { pose_alignment: 55 },
+  };
+  assert.doesNotMatch(renderResult(), /SYSTEM-1|VLM|YOLO|STAGE 3/i);
+
+  state.similarityResult = null;
+  state.similarityError = "Tạm thời chưa thể chấm điểm tự động.";
+  assert.doesNotMatch(renderResult(), /SYSTEM-1|VLM|YOLO|STAGE 3/i);
+});

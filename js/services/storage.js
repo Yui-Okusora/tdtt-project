@@ -58,7 +58,7 @@ async function apiRequest(path = "", { method = "GET", body } = {}) {
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const error = new Error(payload.message || `Lỗi máy chủ (${response.status}).`);
+      const error = new Error(payload.message || "Không thể đồng bộ dữ liệu lúc này. Vui lòng thử lại sau.");
       error.status = response.status;
       throw error;
     }

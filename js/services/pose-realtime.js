@@ -373,7 +373,7 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
     })
     .catch((err) => {
       if (session.stopped || err?.name === "AbortError") return;
-      session.error = "Chưa kết nối được dịch vụ YOLO pose";
+      session.error = "Tạm thời chưa thể tải khung xương mẫu";
       refreshOverlay();
     });
 
@@ -445,7 +445,7 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
       }
     } catch (err) {
       if (!session.stopped && err?.name !== "AbortError") {
-        session.error = err.message || "YOLO pose tạm thời không khả dụng";
+        session.error = "Tính năng theo dõi khung xương tạm thời gián đoạn";
         refreshOverlay();
       }
     }

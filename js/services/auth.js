@@ -18,7 +18,7 @@ async function request(path, { method = "POST", body } = {}) {
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = new Error(
-        payload.message || `Máy chủ trả về lỗi ${response.status}.`,
+        payload.message || "Không thể xử lý yêu cầu lúc này. Vui lòng thử lại sau.",
       );
       error.status = response.status;
       error.code = payload.code;
@@ -31,7 +31,7 @@ async function request(path, { method = "POST", body } = {}) {
       throw new Error("Yêu cầu hết thời gian xử lý.");
     if (error instanceof TypeError)
       throw new Error(
-        'Không kết nối được API. Chạy "node server.mjs" để bật đăng nhập thật.',
+        "Không thể kết nối tới hệ thống. Vui lòng kiểm tra mạng và thử lại.",
       );
     throw error;
   } finally {

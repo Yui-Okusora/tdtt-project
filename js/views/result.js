@@ -37,7 +37,7 @@ function renderSimilaritySection(pose) {
         <div class="px-similarity-loading-copy">
           <div class="px-similarity-head">
             <strong class="px-similarity-loading-title"><span class="px-ai-pulse-dot" aria-hidden="true"></span>AI đang chấm điểm &amp; tạo gợi ý đặt tay chân…</strong>
-            <span class="mini-badge px-ai-badge-pulse">SYSTEM-1 + VLM</span>
+            <span class="mini-badge px-ai-badge-pulse">AI</span>
           </div>
           <p>Đang đối chiếu ảnh chụp với ảnh mẫu để chấm điểm và đề xuất cách tạo dáng.</p>
         </div>
@@ -59,7 +59,7 @@ function renderSimilaritySection(pose) {
     return `<section class="feedback-box px-similarity-box ${sim.passed ? "is-passed" : "is-retake"}" aria-live="polite">
       <div class="px-similarity-head">
         <div>
-          <span class="px-eyebrow">ĐÁNH GIÁ ĐỘ KHỚP AI (STAGE 3)</span>
+          <span class="px-eyebrow">ĐÁNH GIÁ ĐỘ KHỚP AI</span>
           <h3>Điểm tương đồng: <strong>${safe(sim.similarity_score)}%</strong></h3>
         </div>
         <span class="px-similarity-badge ${sim.passed ? "is-pass" : "is-warn"}">${safe(getSimilarityBadgeText(sim))}</span>

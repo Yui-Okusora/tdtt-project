@@ -2,11 +2,11 @@
 export function evaluateUploadPhoto(kind, hasPhoto, validation, loading, expectedPeople = 2) {
   if (!hasPhoto) return { status: "empty", title: "Chưa có ảnh", detail: "Tải ảnh để AI kiểm tra.", instruction: "" };
   if (loading) return { status: "loading", title: "AI đang kiểm tra ảnh…", detail: "Đang kiểm tra nội dung của ảnh vừa tải lên.", instruction: "" };
-  if (!validation) return { status: "unchecked", title: "Chưa được AI kiểm tra", detail: "Ảnh chưa có kết quả kiểm tra nội dung.", instruction: "Thử tải lại ảnh hoặc kiểm tra kết nối AI." };
+  if (!validation) return { status: "unchecked", title: "Chưa được AI kiểm tra", detail: "Ảnh chưa có kết quả kiểm tra nội dung.", instruction: "Vui lòng tải lại ảnh hoặc thử lại sau giây lát." };
   if (validation.serviceError) return {
     status: "invalid", title: "AI chưa thể kiểm tra ảnh",
-    detail: validation.issues?.[0] || "Dịch vụ AI không phản hồi.",
-    instruction: "Kiểm tra kết nối AI, sau đó nhấn Thử kiểm tra lại."
+    detail: validation.issues?.[0] || "Hệ thống tạm thời chưa thể kiểm tra ảnh. Vui lòng thử lại sau.",
+    instruction: "Vui lòng thử lại sau giây lát hoặc nhấn Thử kiểm tra lại."
   };
   const staleGroup = kind === "group" && validation.validatedPeopleCount !== expectedPeople;
   if (validation.valid !== true || staleGroup) {

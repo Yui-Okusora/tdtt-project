@@ -250,13 +250,15 @@ def _raise_with_detail(res: httpx.Response, step: str) -> None:
         except ValueError:
             payload = res.text
         upstream_detail = payload.get("detail", payload) if isinstance(payload, dict) else payload
+        print(f"[PosePlugin] [{step}] Router {res.status_code}: {str(upstream_detail)[:1000]}", flush=True)
         retry_after = res.headers.get("retry-after")
         headers = {"Retry-After": retry_after} if retry_after else None
+        is_busy = res.status_code == 503
         raise HTTPException(
             status_code=res.status_code,
             detail={
-                "message": f"[{step}] Router {res.status_code}: {str(upstream_detail)[:1000]}",
-                "code": "AI_BUSY" if res.status_code == 503 else "AI_ROUTER_ERROR",
+                "message": "AI service is busy" if is_busy else "AI processing failed",
+                "code": "AI_BUSY" if is_busy else "AI_ROUTER_ERROR",
             },
             headers=headers,
         )
@@ -281,9 +283,10 @@ async def preload_llama_model(client: httpx.AsyncClient, model_name: str) -> boo
     except HTTPException:
         raise
     except Exception as exc:
+        print(f"[PosePlugin] Unable to load model {model_name}: {exc}", flush=True)
         raise HTTPException(
             status_code=502,
-            detail={"message": f"Unable to load model {model_name}: {exc}", "code": "AI_BACKEND_UNAVAILABLE"},
+            detail={"message": "AI service is temporarily unavailable", "code": "AI_BACKEND_UNAVAILABLE"},
         ) from exc
 
 
@@ -299,15 +302,17 @@ async def ensure_model_ready(client: httpx.AsyncClient, model_name: str) -> floa
             try:
                 model_payload = response.json()
             except ValueError as exc:
+                print(f"[PosePlugin] Router returned invalid model-list JSON: {exc}", flush=True)
                 raise HTTPException(
                     status_code=502,
-                    detail={"message": "Router returned invalid model-list JSON", "code": "AI_ROUTER_ERROR"},
+                    detail={"message": "AI service returned an unexpected response", "code": "AI_ROUTER_ERROR"},
                 ) from exc
             models = model_payload.get("data", []) if isinstance(model_payload, dict) else []
             if not isinstance(models, list):
+                print("[PosePlugin] Router returned an invalid model list", flush=True)
                 raise HTTPException(
                     status_code=502,
-                    detail={"message": "Router returned an invalid model list", "code": "AI_ROUTER_ERROR"},
+                    detail={"message": "AI service returned an unexpected response", "code": "AI_ROUTER_ERROR"},
                 )
             if any(item.get("id") == model_name for item in models if isinstance(item, dict)):
                 _model_readiness_state[model_name] = "ready"
@@ -354,7 +359,8 @@ def normalize_to_jpeg_bytes(raw_bytes: bytes, quality: int = 92, max_edge: int |
             rgb.save(buf, format="JPEG", quality=quality)
             return buf.getvalue()
     except (UnidentifiedImageError, OSError) as exc:
-        raise HTTPException(status_code=422, detail=f"Invalid or corrupted image file: {exc}") from exc
+        print(f"[PosePlugin] Invalid or corrupted image file: {exc}", flush=True)
+        raise HTTPException(status_code=422, detail="Invalid or corrupted image file.") from exc
 
 
 def compute_target_size(img_bytes: bytes, max_edge: int = 1024) -> str:
@@ -390,7 +396,8 @@ def _prepare_stage2_images(
         with open(pose_image_path, "rb") as f:
             pose_raw = f.read()
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"Pose template image unreadable on disk: {exc}") from exc
+        print(f"[PosePlugin] Pose template image unreadable on disk: {exc}", flush=True)
+        raise HTTPException(status_code=500, detail="Pose template image unavailable.") from exc
 
     bg_jpg = normalize_to_jpeg_bytes(bg_bytes, quality=92, max_edge=max_edge)
     subj_jpg = normalize_to_jpeg_bytes(subj_bytes, quality=92, max_edge=max_edge)
@@ -581,18 +588,21 @@ def _parse_vlm_json(content: str, forced_count: int | None = None) -> dict:
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.IGNORECASE)
     match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
     if not match:
-        raise HTTPException(status_code=502, detail=f"[vlm] Non-JSON response: {content[:400]}")
+        print(f"[PosePlugin] [vlm] Non-JSON response: {content[:400]}", flush=True)
+        raise HTTPException(status_code=502, detail="AI analysis returned an unexpected format.")
 
     try:
         data = json.loads(match.group(0))
     except json.JSONDecodeError as exc:
+        print(f"[PosePlugin] [vlm] JSON decode error ({exc}): {match.group(0)[:400]}", flush=True)
         raise HTTPException(
             status_code=502,
-            detail=f"[vlm] JSON decode error ({exc}): {match.group(0)[:400]}",
+            detail="AI analysis returned an unexpected format.",
         ) from exc
 
     if not isinstance(data, dict):
-        raise HTTPException(status_code=502, detail="[vlm] Expected JSON object from VLM.")
+        print("[PosePlugin] [vlm] Expected JSON object from VLM.", flush=True)
+        raise HTTPException(status_code=502, detail="AI analysis returned an unexpected format.")
 
     try:
         raw_count = int(data.get("subject_count", 1))
@@ -681,7 +691,7 @@ async def validate_inputs(client: httpx.AsyncClient, bg_b64: str, subj_b64: str)
     ):
         raise HTTPException(
             status_code=422,
-            detail={"message": "Input images failed System-1 quality gate", "validation": answers},
+            detail={"message": "Input images did not pass quality check.", "validation": answers},
         )
     return answers
 
@@ -780,7 +790,8 @@ async def retrieve_ranked_poses(
     try:
         emb_payload = emb_res.json()
     except ValueError as exc:
-        raise HTTPException(status_code=502, detail=f"[embeddings] Invalid JSON response: {exc}") from exc
+        print(f"[PosePlugin] [embeddings] Invalid JSON response: {exc}", flush=True)
+        raise HTTPException(status_code=502, detail="AI search returned an unexpected response.") from exc
 
     emb_data = emb_payload.get("data") if isinstance(emb_payload, dict) else None
     if (
@@ -789,9 +800,10 @@ async def retrieve_ranked_poses(
         or not isinstance(emb_data[0], dict)
         or not emb_data[0].get("embedding")
     ):
+        print(f"[PosePlugin] [embeddings] Missing or empty embedding vector in response: {str(emb_payload)[:300]}", flush=True)
         raise HTTPException(
             status_code=502,
-            detail=f"[embeddings] Missing or empty embedding vector in response: {str(emb_payload)[:300]}",
+            detail="AI search returned an unexpected response.",
         )
     query_vec = Vector(emb_data[0]["embedding"])
 
@@ -1275,7 +1287,7 @@ async def generate_similarity_coaching_vlm(
         '- "tips": mảng gồm 2 đến 4 câu hướng dẫn cụ thể bằng tiếng Việt, chỉ rõ:\n'
         "  1) Cách đặt hai tay & bàn tay (tay trái/tay phải nên nâng cao hay hạ xuống, gập khuỷu tay, cử chỉ ngón tay, đặt lên hông/túi quần/cằm/đạo cụ như thế nào so với Image 1).\n"
         "  2) Cách đặt hai chân & dáng đứng/ngồi (chân nào bước lên/sang ngang, co đầu gối hay duỗi thẳng, xoay hông/vai hướng nào).\n"
-        "  3) Hướng nghiêng đầu, hướng mặt & ánh mắt (đặc biệt giải thích rõ nếu điểm pose_details hoặc yolo_pose bị trừ).\n"
+        "  3) Hướng nghiêng đầu, hướng mặt & ánh mắt (đặc biệt giải thích rõ nếu điểm chi tiết tư thế hoặc độ khớp khung xương bị trừ).\n"
         "Nếu Image 2 không có người hoặc sai số người, hãy nêu rõ những gì thấy trong Image 2 và hướng dẫn mọi người đứng vào vị trí phù hợp.\n"
         "Không bịa chi tiết không có trong ảnh; không trả về markdown hay giải thích ngoài JSON."
     )
@@ -1882,7 +1894,8 @@ async def stage2_preview_endpoint(
         try:
             parsed_analysis = json.loads(analysis_json)
         except json.JSONDecodeError as exc:
-            raise HTTPException(status_code=422, detail=f"Invalid analysis_json: {exc}") from exc
+            print(f"[PosePlugin] Invalid analysis_json: {exc}", flush=True)
+            raise HTTPException(status_code=422, detail="Invalid analysis payload.") from exc
 
     async def _run() -> tuple[Stage2PreviewResponse, dict[str, Any], dict[str, float]]:
         res = await run_stage2_preview(
@@ -2171,11 +2184,13 @@ async def pose_skeleton_endpoint(
             max_people=people_count or 4,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        print(f"[PosePlugin] pose-skeleton invalid input: {exc}", flush=True)
+        raise HTTPException(status_code=422, detail="Invalid image input.") from exc
     except RuntimeError as exc:
+        print(f"[PosePlugin] pose-skeleton runtime error: {exc}", flush=True)
         raise HTTPException(
             status_code=503,
-            detail={"message": str(exc), "code": "YOLO_POSE_UNAVAILABLE"},
+            detail={"message": "Pose skeleton service is temporarily unavailable.", "code": "POSE_SERVICE_UNAVAILABLE"},
         ) from exc
 
     return PoseSkeletonResponse(
@@ -2201,7 +2216,8 @@ async def validate_skeleton_endpoint(
         ref_skeleton = json.loads(reference_skeleton_json)
         live_skeleton = json.loads(live_skeleton_json)
     except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=422, detail=f"Invalid skeleton JSON: {exc}") from exc
+        print(f"[PosePlugin] Invalid skeleton JSON: {exc}", flush=True)
+        raise HTTPException(status_code=422, detail="Invalid skeleton payload.") from exc
 
     if not isinstance(ref_skeleton, dict) or not isinstance(live_skeleton, dict):
         raise HTTPException(status_code=422, detail="Skeleton payloads must be JSON objects.")
