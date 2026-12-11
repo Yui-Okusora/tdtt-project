@@ -75,7 +75,7 @@ class PosePipelineConfig:
     sys1_choice_min_prob: float = float(os.getenv("SYS1_CHOICE_MIN_PROB", "0.60"))
     rag_max_cosine_distance: float = float(os.getenv("RAG_MAX_COSINE_DISTANCE", "0.65"))
     rerank_min_score: float = float(os.getenv("RERANK_MIN_SCORE", "0.15"))
-    similarity_pass_threshold: float = float(os.getenv("SIMILARITY_PASS_THRESHOLD", "78.0"))
+    similarity_pass_threshold: float = float(os.getenv("SIMILARITY_PASS_THRESHOLD", "70.0"))
     similarity_pose_min_threshold: float = float(os.getenv("SIMILARITY_POSE_MIN_THRESHOLD", "70.0"))
     similarity_person_min_prob: float = float(os.getenv("SIMILARITY_PERSON_MIN_PROB", "0.65"))
     similarity_count_min_prob: float = float(os.getenv("SIMILARITY_COUNT_MIN_PROB", "0.50"))

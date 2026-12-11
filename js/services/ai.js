@@ -17,7 +17,7 @@ export const API_CONFIG = {
   candidatesTimeoutMs: 180_000,
   previewTimeoutMs: 600_000,
   similarityTimeoutMs: 120_000,
-  similarityPassThreshold: 78,
+  similarityPassThreshold: 70,
   similarityPoseMinThreshold: 70,
 };
 
