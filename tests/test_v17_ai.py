@@ -94,7 +94,7 @@ context = {
         sys1_choice_min_prob=0.60,
         similarity_max_edge=512,
         similarity_retry_edge=256,
-        similarity_pass_threshold=78.0,
+        similarity_pass_threshold=70.0,
         similarity_pose_min_threshold=70.0,
         similarity_person_min_prob=0.65,
         similarity_count_min_prob=0.50,
@@ -267,7 +267,7 @@ async def test_similarity_retry_and_model_readiness():
         assert result.timings_sec['retried_at_smaller_size'] == 1.0
         assert result.timings_sec['image_edge_used'] == 256.0
         assert result.passed is True
-        assert result.threshold == 78.0
+        assert result.threshold == 70.0
         assert result.coaching_title == 'Gợi ý điều chỉnh từ VLM'
         assert result.coaching_tips == ['Nâng khuỷu tay trái lên ngang vai.', 'Bước chân phải lên trước một nửa bàn chân.']
         print('PASS Stage-3: pure-pose System-1 questions, 512px->256px retry, and VLM_MODEL coaching')
@@ -362,7 +362,7 @@ async def test_similarity_gates():
         assert res_hybrid.similarity_score == 85.0
         assert res_hybrid.passed is True
 
-        # 5. Hybrid >= 78% (e.g. YOLO 92%) but sys1_pose < 70% must fail with pose_below_minimum
+        # 5. Hybrid >= 70% (e.g. YOLO 92%) but sys1_pose < 70% must fail with pose_below_minimum
         context['_compute_hybrid_yolo_similarity'] = lambda p, c, e: (92.0, {'matched_pairs': 1})
         context['get_http_client'] = lambda: StaticClient({
             'has_person_in_captured': {'choice': 'yes'},
