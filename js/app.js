@@ -964,7 +964,7 @@ async function requestSuggestions() {
     state.suggestions = [];
     persistSession({ syncMedia: true });
     render();
-    toast("AI backend chưa sẵn sàng, đang hiển thị bộ pose mẫu cục bộ.");
+    toast("Hệ thống AI tạm thời bận, đang hiển thị bộ pose mẫu có sẵn.");
   }
 }
 
@@ -976,7 +976,7 @@ function showLocalPoseExample(id) {
 
 const SKELETON_THINKING_MESSAGES = [
   "Đang nhận diện tư thế từ ảnh xem trước…",
-  "Đang trích xuất khung xương chuẩn bằng YOLO…",
+  "Đang trích xuất khung xương chuẩn…",
   "Đang chuẩn bị khung xương mẫu trước khi vào camera…",
 ];
 let skeletonPrepareController = null;
@@ -1081,7 +1081,7 @@ async function runCaptureSimilarity() {
   } catch (error) {
     console.warn("Stage 3 similarity check unavailable:", error);
     state.similarityError =
-      "Chưa kết nối được dịch vụ chấm điểm AI (System-1). Đang hiển thị gợi ý chuẩn.";
+      "Tạm thời chưa thể chấm điểm tự động. Đang hiển thị gợi ý chuẩn.";
   } finally {
     state.similarityLoading = false;
     persistSession({ syncMedia: false });

@@ -66,7 +66,7 @@ function uploadTile(kind, label, hint, img) {
       ${state.aiValidation[kind]?.serviceError ? `<button type="button" data-action="retry-input-validation" data-kind="${kind}">${iconMarkup("refresh-cw")}Thử kiểm tra lại</button>` : ""}
     </div>
     <div class="px-demo-result px-demo-result-${result.status}" role="status" aria-live="polite" ${isLoading ? 'aria-busy="true"' : ""}>
-      <div class="px-demo-result-heading">${tagIcon}<strong>${safe(result.title)}</strong>${isLoading ? `<span class="mini-badge px-ai-badge-pulse">SYSTEM-1</span>` : ""}</div>
+      <div class="px-demo-result-heading">${tagIcon}<strong>${safe(result.title)}</strong>${isLoading ? `<span class="mini-badge px-ai-badge-pulse">AI</span>` : ""}</div>
       <p>${safe(result.detail)}</p>
       ${result.instruction ? `<p class="px-demo-fix">${safe(result.instruction)}</p>` : ""}
       ${isLoading ? `<div class="px-ai-shimmer-track" aria-hidden="true"><span></span></div>` : ""}

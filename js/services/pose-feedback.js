@@ -38,7 +38,7 @@ export function buildSimilarityCoaching(similarityResult) {
     return {
       title: modelTitle,
       tips: [
-        `Tư thế tay chân mới đạt ${b.pose_alignment ?? 0}% (cần tối thiểu 70%). Bấm "Chấm điểm lại bằng AI" để nhận gợi ý điều chỉnh chi tiết từ VLM.`,
+        `Tư thế tay chân mới đạt ${b.pose_alignment ?? 0}% (cần tối thiểu 70%). Bấm "Chấm điểm lại bằng AI" để nhận gợi ý điều chỉnh chi tiết từ AI.`,
       ],
     };
   }
@@ -46,7 +46,7 @@ export function buildSimilarityCoaching(similarityResult) {
   return {
     title: modelTitle,
     tips: [
-      'Chưa nhận được đề xuất tạo dáng chi tiết từ model VLM. Hãy bấm "Chấm điểm lại bằng AI" để thử lại.',
+      'Chưa nhận được đề xuất tạo dáng chi tiết. Hãy bấm "Chấm điểm lại bằng AI" để thử lại.',
     ],
   };
 }
@@ -58,6 +58,6 @@ export function retakeCoaching() {
   }
   return {
     title: "Gợi ý điều chỉnh tư thế",
-    tips: ['Hãy bấm "Chấm điểm khớp bằng AI" để model VLM phân tích cách đặt tay chân theo ảnh mẫu.'],
+    tips: ['Hãy bấm "Chấm điểm khớp bằng AI" để AI phân tích cách đặt tay chân theo ảnh mẫu.'],
   };
 }
