@@ -300,6 +300,9 @@ export function stopRealtimePoseCheck() {
     if (typeof window !== "undefined" && activeSession.onResize) {
       window.removeEventListener("resize", activeSession.onResize);
     }
+    if (activeSession.videoEl && activeSession.onVideoReady) {
+      activeSession.videoEl.removeEventListener("loadeddata", activeSession.onVideoReady);
+    }
     activeSession = null;
   }
   state.camera.skeletonLoading = false;
@@ -329,9 +332,12 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
     trackTimer: null,
     validateTimer: null,
     onResize: null,
+    videoEl: null,
+    onVideoReady: null,
     refSkeleton: state.poseSkeletonByPose?.[poseId] || null,
     liveSkeleton: null,
     validation: null,
+    trackInFlight: false,
     validateInFlight: false,
     error: null,
   };
@@ -370,6 +376,15 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
       if (session.stopped || controller.signal.aborted) return;
       session.refSkeleton = skel;
       refreshOverlay();
+      if (
+        skel &&
+        session.liveSkeleton?.person_count > 0 &&
+        !session.validation &&
+        !session.validateInFlight
+      ) {
+        clearTimeout(session.validateTimer);
+        void runValidateStep();
+      }
     })
     .catch((err) => {
       if (session.stopped || err?.name === "AbortError") return;
@@ -412,7 +427,7 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
   };
 
   const runTrackStep = async () => {
-    if (session.stopped || controller.signal.aborted) return;
+    if (session.stopped || controller.signal.aborted || session.trackInFlight) return;
     if (
       state.page !== "capture" ||
       !state.camera.stream ||
@@ -422,6 +437,8 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
       return;
     }
 
+    session.trackInFlight = true;
+    let gotFrame = false;
     try {
       const video = getVideo();
       const frameBlob = await captureVideoFrameBlob(
@@ -429,6 +446,7 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
         state.camera.facing === "user",
       );
       if (frameBlob && !session.stopped && !controller.signal.aborted) {
+        gotFrame = true;
         const skel = await extractPoseSkeleton({
           image: frameBlob,
           signal: controller.signal,
@@ -441,6 +459,15 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
           }
           session.error = null;
           refreshOverlay();
+          if (
+            skel?.person_count > 0 &&
+            session.refSkeleton &&
+            !session.validation &&
+            !session.validateInFlight
+          ) {
+            clearTimeout(session.validateTimer);
+            void runValidateStep();
+          }
         }
       }
     } catch (err) {
@@ -448,14 +475,30 @@ export function startRealtimePoseCheck({ poseId, previewImage, peopleCount }) {
         session.error = "Tính năng theo dõi khung xương tạm thời gián đoạn";
         refreshOverlay();
       }
+    } finally {
+      session.trackInFlight = false;
     }
 
     if (!session.stopped && !controller.signal.aborted) {
-      session.trackTimer = setTimeout(runTrackStep, TRACK_INTERVAL_MS);
+      session.trackTimer = setTimeout(runTrackStep, gotFrame ? TRACK_INTERVAL_MS : 80);
     }
   };
 
   refreshOverlay();
-  session.trackTimer = setTimeout(runTrackStep, 120);
+  const initialVideo = getVideo();
+  if (initialVideo && initialVideo.readyState >= 2 && initialVideo.videoWidth > 0) {
+    session.trackTimer = setTimeout(runTrackStep, 0);
+  } else {
+    if (initialVideo) {
+      session.videoEl = initialVideo;
+      session.onVideoReady = () => {
+        if (session.stopped || controller.signal.aborted) return;
+        clearTimeout(session.trackTimer);
+        void runTrackStep();
+      };
+      initialVideo.addEventListener("loadeddata", session.onVideoReady, { once: true });
+    }
+    session.trackTimer = setTimeout(runTrackStep, 80);
+  }
   session.validateTimer = setTimeout(runValidateStep, 450);
 }
